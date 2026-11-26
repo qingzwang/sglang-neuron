@@ -9,7 +9,7 @@ the snake's first k / 16 columns, their positions inverted by a shift and a mask
     topk_rows(scores [R, K] bf16, k) -> (values [R, k] bf16, indices [R, k] int32), in no particular order
 
 K is a multiple of 16 (pad with a finite minimum: the top-k reads NaN as the lowest value), at most 32768 (wider
-calls hung the next launch, GLM-5.2's notes); k a multiple of 16."""
+calls hung the next launch); k a multiple of 16."""
 
 import nki
 import nki.isa as nisa

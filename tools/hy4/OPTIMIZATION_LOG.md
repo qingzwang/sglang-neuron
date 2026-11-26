@@ -250,23 +250,29 @@ latency 42.8 -> 39.5 s, TTFT 6.2 -> **8.0 s** (worse: the TP-layout prefill). 10
 - HY4_KV_FP8: needles 57K/114K/285K/475K ok; 3/6 greedy identical; decode same speed
 - dense per-expert MoE blocks at 112 rows: moe_prefill_tp 0.9 -> 9.3 ms/group (scatter-add of all 128 rows x H a block): dropped
 
-## 2026-11-24: decode at concurrency, GLM-5.2 giga kernel port
+## 2026-11-24: decode at concurrency
 
 - HY4_TOPK_SELECT (GpSimd nisa.topk local top-256, all-gather, global 2048th threshold): 7-row 19 groups 53.1 -> 51.5 ms
   (timing mode); 4/6 greedy identical. Commit db05505.
 - 112-row (16 req x 7) baseline: groups 323 ms/step (timing), device group 12.3 ms = hc_decode 2.8, XLA 3.7, MoE blocks
-  1.7 + TP 0.7, mla_sparse 1.5 (prof_nx/r112p). GLM-5.2 1P2D: 128 rows ~65 ms/round.
+  1.7 + TP 0.7, mla_sparse 1.5.
 - attn_in / attn_core multi-row (<= 128 rows; PSUM bank split, 16-token stat chunks): exact at 7/28/112; XLA 3.7 -> 2.4 ms
-  but the kernels add 1.1 ms (prof_nx/r112q). HY4_HC_DEC_ROWS=16 (XLA HC past 16 rows): group 12.3 -> 10.9 ms.
+  but the kernels add 1.1 ms. HY4_HC_DEC_ROWS=16 (XLA HC past 16 rows): group 12.3 -> 10.9 ms.
   hc_decode_batched in-kernel 8-row chunks (SBUF). Commits 27f8da8, 128b1d7.
 - MoE block list on chip (moe_decode_tp, every local expert a block): 0.9 -> 8.2 ms/group when routing is narrow;
   dense per-expert blocks 9.3 ms (scatter-add of 128 rows x H a block). Both off.
-- GLM52 runtime knobs NEURON_RT_DBG_RDH_DOUBLE_BUF / DISABLE_EXECUTION_BARRIER: ITL 66.15 -> 65.91 ms, not kept.
+- Runtime knobs NEURON_RT_DBG_RDH_DOUBLE_BUF / NEURON_RT_DISABLE_EXECUTION_BARRIER: ITL 66.15 -> 65.91 ms, not kept.
 - AgentX PD v2 (Mooncake): c1 24.65 tok/s TPOT p50 27.3 ms; c4 38.8 tok/s TPOT p50 78.3 ms (results_agentx/pd_v2).
-- GLM-5.2 giga kernel port (decode, one node: 64 ranks LNC2 CP4, 16 seqs x 8 rows): Kaena nkilib test harness runs on the
-  dev node (/mnt/nvme/work/hy4gk/run_test.sh). The 64-rank CP4 attention layer test passes as is; with Hy4's learned
-  sinks (extra term in the CP combine) and the sigmoid output gate (normed rows all-gathered SBUF->SBUF over the
-  o_proj group) it passes (cos >= 0.993); without either it fails (cos 0.95 / 0.83). Patch
-  /mnt/nvme/work/hy4gk/hy4_attention.patch. The vLLM snapshot's trn2 attention does not match the Kaena reference
-  (diverged): the port takes Kaena's attention + the snapshot's one-node EP64 MoE (block-scaled FP8; per-channel
-  requant measured 2.65% weight error, not used).
+
+## Decode HC row gate (v3 regression)
+
+c4, 28 verify rows (4 requests x 7), v3 flags (FP8 KV, top-k select, bf16 merge), per-step device time:
+
+| HC past 16 rows | groups ms |
+|---|---|
+| XLA (HY4_HC_DEC_ROWS=16, the v3 default) | 828.3 |
+| HC kernels (HY4_HC_DEC_ROWS=128) | 162.3 |
+| v2 flags, attention kernels capped at 8 rows | 172.2 |
+
+The PD v3 regression (c4 15.1 tok/s, TPOT p50 253.6 ms) was the HC fallback. Default is now 128 rows (the kernels
+everywhere; at 112 rows XLA was 1.4 ms a group faster, rows 32-111 not measured).
