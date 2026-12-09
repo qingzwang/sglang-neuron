@@ -4,8 +4,8 @@
 # start 80 s after this at the earliest (fresh_pd.sh waits: restarting the NIXL / EFA pair sooner crashed a decode).
 W=${1:-all}
 HERE=$(cd "$(dirname "$0")" && pwd)
-[ -f "${DSV41_PD_ENV:-$HERE/pd.env}" ] && source "${DSV41_PD_ENV:-$HERE/pd.env}"
-S=${DSV41_REPO:?set DSV41_REPO (pd.env)}/tools/dsv41/pd/stop_pd_node.sh
+source $HERE/load_env.sh && pd_require DSV41_REPO || exit 1
+S=$DSV41_REPO/tools/dsv41/pd/stop_pd_node.sh
 rc=0
 run() { o=$(TMO=180 $HERE/pd_remote.sh $1 "bash $S $2" | grep -E "left|force"); echo "$1: $o"; echo "$o" | grep -q "left: 0" || rc=1; }
 case $W in prefill|all) run prefill server ;; esac

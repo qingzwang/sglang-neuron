@@ -12,10 +12,10 @@
 #      empty compile cache compiles every program, ~15-30 min on the prefill).
 T=${1:?tag}; AL=${AL:-0}
 HERE=$(cd "$(dirname "$0")" && pwd)
-[ -f "${DSV41_PD_ENV:-$HERE/pd.env}" ] && source "${DSV41_PD_ENV:-$HERE/pd.env}"
-PF=${PREFILL_IP:?set PREFILL_IP (pd.env)}; DEC=${DECODE_IP:?set DECODE_IP (pd.env)}
-N=${DSV41_REPO:?set DSV41_REPO (pd.env)}/tools/dsv41/pd  # this directory on the nodes
-PFL=${PF_ROOT:-/mnt/nvme/dsv41/pd}/logs; DCL=${DEC_ROOT:-/mnt/nvme/dsv41}/logs
+source $HERE/load_env.sh && pd_require PREFILL_IP DECODE_IP DSV41_REPO PF_ROOT DEC_ROOT || exit 1
+PF=$PREFILL_IP; DEC=$DECODE_IP
+N=$DSV41_REPO/tools/dsv41/pd  # this directory on the nodes
+PFL=$PF_ROOT/logs; DCL=$DEC_ROOT/logs
 echo "[$(date +%T)] stopping"
 $HERE/stop_pd.sh all || { echo "FRESH_PD_FAILED stop (processes left)"; exit 1; }
 sleep 80

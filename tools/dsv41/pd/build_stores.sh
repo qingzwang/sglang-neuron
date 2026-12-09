@@ -3,9 +3,10 @@
 # attn (+ the FP8 attention codes and scales the release reads, attn_fp8), moe, dspark. Weights and everything derived
 # from them stay on the node. ~10 min; ~550 GB.
 HERE=$(cd "$(dirname "$0")" && pwd)
-source $HERE/node_env.sh decode
+source $HERE/node_env.sh decode || exit 1
 mkdir -p $TMPDIR
-S=${1:-${DSV41_STORE:-/mnt/nvme/dsv41/store}}
+[ -n "${1:-}" ] || pd_require DSV41_STORE || exit 1
+S=${1:-$DSV41_STORE}
 mkdir -p $S
 set -o pipefail
 echo "START $(date)"

@@ -10,8 +10,8 @@
 # c16 only.
 N=${1:?name}; DUR=${2:-3600}; C=${3:-16}
 HERE=$(cd "$(dirname "$0")" && pwd); PD=$HERE/../pd
-[ -f "${DSV41_PD_ENV:-$PD/pd.env}" ] && source "${DSV41_PD_ENV:-$PD/pd.env}"
-AGX=${AGENTX_BENCH:?set AGENTX_BENCH (the AgentX harness checkout)}
+source $PD/load_env.sh && pd_require PREFILL_IP DECODE_IP MODEL_DIR AGENTX_BENCH || exit 1
+AGX=$AGENTX_BENCH
 RUNS=${RUNS:-$PWD/runs/agentx}; OUT=$RUNS/results_$N; mkdir -p $RUNS; rm -rf $OUT; mkdir -p $OUT
 echo "$(date -u +%T) START $N duration $DUR conc $C"
 AL=${AL:-3.51} HICACHE_RATIO=${HICACHE_RATIO:-8} PD_ENV="SGLANG_NEURON_HICACHE_STATS=1 ${AGX_PD_EXTRA:-}" PF_ENV="${AGX_PF_EXTRA:-}" \
@@ -21,7 +21,7 @@ echo "$(date -u +%T) READY $N"
 curl -s -m 20 http://$PREFILL_IP:30000/metrics > $OUT/pf_metrics_start.txt
 RUNS=$RUNS $HERE/agx_watch.sh $N > $RUNS/$N.watch.log 2>&1 &
 ENV=$OUT/point_c$C.env
-sed -e "s|@CONC@|$C|; s|@OUT@|$OUT|; s|@DEC@|$DECODE_IP|g; s|@PF@|$PREFILL_IP|g; s|@MODEL_DIR@|${MODEL_DIR:-/mnt/nvme/models/DeepSeek-V4.1-Flash}|" $HERE/point_pd.env.template > $ENV
+sed -e "s|@CONC@|$C|; s|@OUT@|$OUT|; s|@DEC@|$DECODE_IP|g; s|@PF@|$PREFILL_IP|g; s|@MODEL_DIR@|$MODEL_DIR|" $HERE/point_pd.env.template > $ENV
 (
   source $AGX/client/point_env.sh
   load_point $ENV run

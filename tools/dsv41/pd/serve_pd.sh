@@ -18,10 +18,10 @@
 ROLE=${1:?prefill, decode or balancer}
 HERE=$(cd "$(dirname "$0")" && pwd)
 if [ "$ROLE" = balancer ]; then
-  source $HERE/node_env.sh decode
+  source $HERE/node_env.sh decode && pd_require PREFILL_IP || exit 1
   unset NEURON_CC_FLAGS
   mkdir -p $DEC_ROOT/logs
-  exec python -m sglang_neuron.disaggregation.balancer --prefill http://${PREFILL_IP:?set PREFILL_IP (pd.env)}:${PF_PORT:-30000} \
+  exec python -m sglang_neuron.disaggregation.balancer --prefill http://$PREFILL_IP:${PF_PORT:-30000} \
     --decode http://127.0.0.1:${PORT:-30001} --host 0.0.0.0 --port ${FRONT_PORT:-8000} \
     ${BALANCER_TRACE:+--trace-file $BALANCER_TRACE}
 fi
@@ -37,10 +37,9 @@ if [ "${DSV41_CSTATE_OFF:-1}" = 1 ]; then
 else
   echo "serve_pd: DSV41_CSTATE_OFF=0: CPU idle states left as booted"
 fi
-source $HERE/node_env.sh $ROLE
+source $HERE/node_env.sh $ROLE && pd_require MODEL_DIR NIXL_OVERLAY || exit 1
 mkdir -p $TMPDIR
 XFER=${XFER:-nixl}
-MODEL_DIR=${MODEL_DIR:-/mnt/nvme/models/DeepSeek-V4.1-Flash}
 export DSV41_CTX=${DSV41_CTX:-1048576}
 CTX=$DSV41_CTX
 PAGE=${PAGE:-512}
@@ -54,7 +53,9 @@ COMMON=(--tp-size 64 --ep-size 64 --page-size $PAGE --context-length $((CTX - 51
   --disaggregation-transfer-backend $XFER --disaggregation-bootstrap-port ${BOOT_PORT:-8998})
 if [ "$ROLE" = prefill ]; then
   R=$PF_ROOT
-  export PYTHONPATH=${NIXL_OVERLAY:-/mnt/nvme/work/nixl_overlay}:$PYTHONPATH; unset NIXL_PLUGIN_DIR  # sglang-neuron imports nixl with any backend
+  pd_require DSV41CP_ENGRAM_TOKEN_MAP DSV41PF_WCACHE || exit 1
+  export DSV41_MODEL=$MODEL_DIR  # dsv41pf.weights reads the checkpoint from DSV41_MODEL
+  export PYTHONPATH=$NIXL_OVERLAY:$PYTHONPATH; unset NIXL_PLUGIN_DIR  # sglang-neuron imports nixl with any backend
   # SGLang renders DeepSeek-V4.1 chats with DeepSeek's reference encoder (deepseek-recipe, pip-installed into this
   # overlay: pip install --no-deps --target $R/env/recipe_pkg deepseek-recipe)
   export PYTHONPATH=$PYTHONPATH:${RECIPE_PKG:-$R/env/recipe_pkg}
@@ -76,7 +77,7 @@ if [ "$ROLE" = prefill ]; then
   export DSV41PF_SYNC_PROGRAMS=${DSV41PF_SYNC_PROGRAMS:-0} DSV41PF_TRACE=${DSV41PF_TRACE:-1}
   export DSV41PF_WARM=${DSV41PF_WARM:-1000,3000,7000,15000,30000,60000,120000,250000,500000,1000000} DSV41PF_MAXP=${DSV41PF_MAXP:-1114112}
   # the Engram token map (tokenizer-derived, built on the node: build_token_map.sh) and the watchdog's evidence script
-  export DSV41CP_ENGRAM_TOKEN_MAP=${DSV41CP_ENGRAM_TOKEN_MAP:-/mnt/nvme/dsv41/prefill/engram/engram_token_map.npy}
+  export DSV41CP_ENGRAM_TOKEN_MAP DSV41PF_WCACHE
   export DSV41_PF_HANG_CAPTURE=${DSV41_PF_HANG_CAPTURE-$HERE/pd_hang_capture.sh} DSV41_PF_HANG_DIR=${DSV41_PF_HANG_DIR:-$R/logs}
   export DSV41_PF_REPLAY_DIR=${DSV41_PF_REPLAY_DIR:-$R/logs/replay}
   # glibc: large blocks from mmap and a bounded trim threshold (-2 GiB a rank of warm anonymous memory, ~1% time; needs
@@ -94,14 +95,15 @@ if [ "$ROLE" = prefill ]; then
 fi
 # decode: the GK's compiled programs in this checkout's own cache (DSV41_CACHE); GK_CACHE_SRC: a cache to hard-link in
 D=$DEC_ROOT
+pd_require DSV41_STORE || exit 1
 export DSV41_CACHE=${DSV41_CACHE:-$D/cache/serve_clean}
 for d in neff hlo nki; do mkdir -p $DSV41_CACHE/$d; [ -n "${GK_CACHE_SRC:-}" ] && [ -d $GK_CACHE_SRC/$d ] && cp -aln $GK_CACHE_SRC/$d/. $DSV41_CACHE/$d/ 2>/dev/null; done
 rm -f $DSV41_CACHE/neff/KERNEL_SOURCES $DSV41_CACHE/hlo/KERNEL_SOURCES
 export TORCH_NEURONX_NEFF_CACHE_DIR=$DSV41_CACHE/neff TORCH_NEURONX_HLO_CACHE_DIR=$DSV41_CACHE/hlo NKI_COMPILE_CACHE_URL=$DSV41_CACHE/nki
 for d in neff hlo; do python -m sglang_neuron.backend.compile_cache stamp $DSV41_CACHE/$d > /dev/null || exit 1; done
 unset NEURON_CC_FLAGS  # the plugin refuses it in the launch environment; the GK holds its own flags while it compiles
-export PYTHONPATH=${NIXL_OVERLAY:-/mnt/nvme/work/nixl_overlay}:$PYTHONPATH:${RECIPE_PKG:-$D/env/recipe_pkg}; unset NIXL_PLUGIN_DIR
-export DSV41_STORE=${DSV41_STORE:-/mnt/nvme/dsv41/store}
+export PYTHONPATH=$NIXL_OVERLAY:$PYTHONPATH:${RECIPE_PKG:-$D/env/recipe_pkg}; unset NIXL_PLUGIN_DIR
+export DSV41_STORE
 export DSV41_SYNTHETIC_AL=${DSV41_SYNTHETIC_AL:-0}
 CT=${CHAT_TEMPLATE:-$D/hf/chat_template.jinja}
 mkdir -p $D/logs; cd $D

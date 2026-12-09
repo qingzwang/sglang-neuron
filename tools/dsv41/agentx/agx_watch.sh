@@ -7,9 +7,9 @@
 # Exits when the client log has EXIT= (prints the client's last lines and VALID / VOID).
 R=${1:?run}
 HERE=$(cd "$(dirname "$0")" && pwd); PD=$HERE/../pd
-[ -f "${DSV41_PD_ENV:-$PD/pd.env}" ] && source "${DSV41_PD_ENV:-$PD/pd.env}"
+source $PD/load_env.sh && pd_require PF_ROOT DEC_ROOT || exit 1
 RUNS=${RUNS:-$PWD/runs/agentx}; L=$RUNS/$R.client.log; OUT=$RUNS/results_$R
-PFL=${PF_ROOT:-/mnt/nvme/dsv41/pd}/logs/pf_$R.log; DCL=${DEC_ROOT:-/mnt/nvme/dsv41}/logs/dec_$R.log
+PFL=$PF_ROOT/logs/pf_$R.log; DCL=$DEC_ROOT/logs/dec_$R.log
 STALL=$(( ${STALL_MIN:-20} * 60 ))
 pe=0; pf=0; pt=0; t0=$(date +%s); last=$(date +%s); size=0
 void() { mkdir -p $OUT; echo "$(date -u +%FT%TZ) $*" >> $OUT/VOID; echo "VOID: $*"; }

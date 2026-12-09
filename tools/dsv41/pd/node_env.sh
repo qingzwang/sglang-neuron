@@ -1,24 +1,25 @@
 # node_env.sh (sourced on a node): the environment of one PD role of DeepSeek-V4.1-Flash, from this checkout.
-#   source tools/dsv41/pd/node_env.sh <prefill|decode>
-# Reads pd.env (DSV41_PD_ENV or this directory) for the site's paths; the defaults are the release nodes' layout.
-# DSV41_EXTRA_PYTHONPATH: appended (e.g. an import-only overlay a machine lacks in its venv).
+#   source tools/dsv41/pd/node_env.sh <prefill|decode> || exit 1
+# Site paths come from pd.env (load_env.sh: exported, checked); a missing or placeholder setting is an error, there
+# are no built-in paths. DSV41_EXTRA_PYTHONPATH: appended (e.g. an import-only overlay a machine lacks in its venv).
 # The model packages (dsv41gk, dsv41cp, dsv41pf, dsv41serve) are top-level packages under sglang_neuron/models/dsv41:
 # that directory goes first on PYTHONPATH. The prefill gets the venv's nkilib, the decode the patched kaena tree's.
 _role=${1:?prefill or decode}
 _here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-[ -f "${DSV41_PD_ENV:-$_here/pd.env}" ] && source "${DSV41_PD_ENV:-$_here/pd.env}"
+source "$_here/load_env.sh" || return 1
 export DSV41_REPO=${DSV41_REPO:-$(cd "$_here/../../.." && pwd)}
+pd_require DSV41_REPO NEURON_ENV SGLANG_SRC || return 1
+if [ "$_role" = prefill ]; then pd_require PF_ROOT HY4PF_SRC || return 1; else pd_require DEC_ROOT HY4GK_SRC KAENA || return 1; fi
+[ -d "$DSV41_REPO/sglang_neuron/models/dsv41" ] || { echo "PD_ENV_FAILED: DSV41_REPO=$DSV41_REPO has no sglang_neuron/models/dsv41" >&2; return 1; }
+[ -f "$NEURON_ENV" ] || { echo "PD_ENV_FAILED: NEURON_ENV=$NEURON_ENV not found" >&2; return 1; }
 DSV41_MODELS=$DSV41_REPO/sglang_neuron/models/dsv41
-source ${NEURON_ENV:-/mnt/nvme/work/hy4/env.sh}
+source $NEURON_ENV
 export HOME=${HOME:-/root}
-SGLANG_SRC=${SGLANG_SRC:-/mnt/nvme/work/sglang/python}
-export PF_ROOT=${PF_ROOT:-/mnt/nvme/dsv41/pd} DEC_ROOT=${DEC_ROOT:-/mnt/nvme/dsv41}
 if [ "$_role" = prefill ]; then
-  export PYTHONPATH=$DSV41_MODELS:$DSV41_REPO:${HY4PF_SRC:-/mnt/nvme/work/hy4pf}:$SGLANG_SRC${DSV41_EXTRA_PYTHONPATH:+:$DSV41_EXTRA_PYTHONPATH}
+  export PYTHONPATH=$DSV41_MODELS:$DSV41_REPO:$HY4PF_SRC:$SGLANG_SRC${DSV41_EXTRA_PYTHONPATH:+:$DSV41_EXTRA_PYTHONPATH}
   export TMPDIR=$PF_ROOT/tmp
 else
-  _k=${KAENA:-/mnt/nvme/work/hy4gk_clean/kaena}
-  export PYTHONPATH=$DSV41_MODELS:${HY4GK_SRC:-/mnt/nvme/dsv41/env/hy4gk_src}:$DSV41_REPO:$_k/src/nkilib_src:$_k:$SGLANG_SRC${DSV41_EXTRA_PYTHONPATH:+:$DSV41_EXTRA_PYTHONPATH}
+  export PYTHONPATH=$DSV41_MODELS:$HY4GK_SRC:$DSV41_REPO:$KAENA/src/nkilib_src:$KAENA:$SGLANG_SRC${DSV41_EXTRA_PYTHONPATH:+:$DSV41_EXTRA_PYTHONPATH}
   # dsv41gk.loaders puts DSV41_SRC first on sys.path: it must be this checkout, not an older deployment's src/
   export DSV41_SRC=$DSV41_MODELS
   export TMPDIR=$DEC_ROOT/tmp

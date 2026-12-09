@@ -8,7 +8,7 @@ snap() { for d in /sys/devices/virtual/neuron_device/neuron*; do n=${d##*neuron}
   s=$c/stats/application; echo "$n $k inf=$(cat $s/other_info/inference_count 2>/dev/null) ok=$(cat $s/status/success/total 2>/dev/null) fail=$(cat $s/status/failure/total 2>/dev/null) sem=$(cat $s/status/execute_sw_semaphore_error/total 2>/dev/null) cc=$(cat $s/status/hw_collectives_error/total 2>/dev/null) inval=$(cat $s/status/invalid_error/total 2>/dev/null) t=$(cat $s/other_info/nc_time_in_use 2>/dev/null)"; done; done | sort -n -k1 -k2; }
 snap > $O/sysfs_a.txt; bash $HERE/hbm_snap.sh > $O/hbm.txt; cp /dev/shm/dsv41pf_trace_r*.txt $O/ 2>/dev/null
 /opt/aws/neuron/bin/neuron-ls > $O/neuron_ls.txt 2>&1
-PS=${PYSPY:-$( [ -x /mnt/nvme/dsv41/pyspy/bin/py-spy ] && echo /mnt/nvme/dsv41/pyspy/bin/py-spy || command -v py-spy )}
+PS=${PYSPY:-$(command -v py-spy)}
 if [ -n "$PS" ]; then
   for p in $(pgrep -f "python.*$PAT" ); do
     r=$(tr '\0' '\n' < /proc/$p/environ 2>/dev/null | sed -n 's/^RANK=//p'); [ -z "$r" ] && continue

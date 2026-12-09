@@ -9,8 +9,8 @@
 # no scheduler has run for 2 min. (logs = $PF_ROOT/logs)
 T=${1:?tag}; LIM=${2:-60}
 HERE=$(cd "$(dirname "$0")" && pwd)
-[ -f "${DSV41_PD_ENV:-$HERE/pd.env}" ] && source "${DSV41_PD_ENV:-$HERE/pd.env}"
-D=${PF_ROOT:-/mnt/nvme/dsv41/pd}/logs; O=$D/stall_$T.txt; C=$D/replay/calls.jsonl; L=$D/pf_$T.log
+source $HERE/load_env.sh && pd_require PF_ROOT || exit 1
+D=$PF_ROOT/logs; O=$D/stall_$T.txt; C=$D/replay/calls.jsonl; L=$D/pf_$T.log
 rm -f $D/stall_$T.stop; echo "$(date -u +%T) start limit ${LIM}s" >> $O
 last_prog=$(date +%s); pc=$(wc -l < $C 2>/dev/null || echo 0); pt=$(grep -ac 'prefill (cp) timing' $L 2>/dev/null); hb=0; fired=0
 while [ ! -e $D/stall_$T.stop ]; do

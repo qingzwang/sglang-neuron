@@ -4,8 +4,8 @@
 # balancer. Prints "left: N".
 W=${1:-all}
 HERE=$(cd "$(dirname "$0")" && pwd)
-[ -f "${DSV41_PD_ENV:-$HERE/pd.env}" ] && source "${DSV41_PD_ENV:-$HERE/pd.env}"
-touch ${PF_ROOT:-/mnt/nvme/dsv41/pd}/logs/pd_stop 2>/dev/null  # the prefill restart loop exits instead of restarting
+source $HERE/load_env.sh || exit 1
+[ -n "${PF_ROOT:-}" ] && touch $PF_ROOT/logs/pd_stop 2>/dev/null  # the prefill restart loop exits instead of restarting
 # multiprocessing.spawn: a scheduler the launcher is still spawning carries that command line until it names itself
 # sglang::scheduler_* (a stop during a server's start otherwise leaves orphans that appear after the check)
 P='sglang::|sglang.launch_server|serve_pd.sh|multiprocessing.spawn|multiprocessing.resource_tracker'

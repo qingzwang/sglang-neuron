@@ -8,10 +8,12 @@
 #   final     prof_final.py, cached finals at 2K / 105K / 1M (release dev-box medians: ~0.27 / 0.29 / 0.51 s)
 #   cold      prof_prefill.py, a cold 105K prefill (~3.6 s)
 #   stress    stress_cold.py, N=300 dense ~100K colds: EXIT=0 and no runtime hang report
+# DEVPF, HOLDERS_IGNORE, HOLDERS_WAIT_S and the site paths: run_devbox.sh's header (pd.env).
 # Node-local inputs, not in the repo: the gate prompts and reference outputs under --ref-dir (dev_full.py's default
 # /mnt/nvme/dsv41/prefill/refout/full, weight-derived) and the long test text /mnt/nvme/dsv41/prefill/ref/long.txt.
 HERE=$(cd "$(dirname "$0")" && pwd); RUN=$HERE/run_devbox.sh
-P=${DEVPF:-/mnt/nvme/dsv41/devpf_clean}; R=$P/runs; mkdir -p $R
+source $HERE/../pd/load_env.sh && pd_require DEVPF || exit 1
+P=$DEVPF; R=$P/runs; mkdir -p $R
 NM=${NAMES:-agx20k,aime24,aime28,aime29,code,fr,long20k,p127,p128,p129,p18,p64,p7,qa,r1501,r301}
 st() { n=$1; shift; echo "$(date -u +%T) start $n"; $RUN $n "$@" > /dev/null; e=$(grep -a EXIT= $R/$n.log | tail -1); echo "$(date -u +%T) end $n $e"; [ "$e" = "EXIT=0" ] || { echo "GATE_FAILED $n $e ($R/$n.log)"; exit 1; }; }
 for s in ${@:-bitwise boundary final cold stress}; do
@@ -19,7 +21,7 @@ for s in ${@:-bitwise boundary final cold stress}; do
     bitwise)
       : ${REF_WDIR:?set REF_WDIR, the directory of the release build wdump files}
       mkdir -p $R/clean_w; st clean_a "tests_cp/dev_full.py --names $NM --tail 128 --repeat 1" DEVFULL_WDUMP=$NM DEVFULL_WDIR=$R/clean_w
-      ( source $HERE/../pd/node_env.sh prefill; TORCH_DEVICE_BACKEND_AUTOLOAD=0 python $HERE/b2_cmp.py $REF_WDIR $R/clean_w ) > $R/clean_bitwise.txt 2>&1 \
+      ( source $HERE/../pd/node_env.sh prefill || exit 1; TORCH_DEVICE_BACKEND_AUTOLOAD=0 python $HERE/b2_cmp.py $REF_WDIR $R/clean_w ) > $R/clean_bitwise.txt 2>&1 \
         || { echo "GATE_FAILED not bitwise ($R/clean_bitwise.txt)"; exit 1; }
       echo "$(date -u +%T) bitwise $(grep -c BITWISE $R/clean_bitwise.txt)/$(grep -c B2CMP $R/clean_bitwise.txt)" ;;
     boundary) st clean_bs tests_cp/boundary_suite.py BS_ACC=1 SUITE=hit,turns,batch,recompute,trace HPTS=1040384 NS=4097 ;;

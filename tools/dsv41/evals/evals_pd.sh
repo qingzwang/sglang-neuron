@@ -6,9 +6,11 @@
 # aiohttp. REF: a reference run's directory (e.g. the previous release) -> item-level comparison in <outdir>/compare.md.
 O=${1:?outdir}
 HERE=$(cd "$(dirname "$0")" && pwd)
-[ -f "${DSV41_PD_ENV:-$HERE/../pd/pd.env}" ] && source "${DSV41_PD_ENV:-$HERE/../pd/pd.env}"
-U=${2:-http://${DECODE_IP:?set DECODE_IP (pd.env) or pass the url}:8000/v1}
-export EVALDATA=${EVALDATA:?set EVALDATA} PY=${PY:-python3} MODEL=${MODEL:-deepseek-ai/DeepSeek-V4.1-Flash}
+source $HERE/../pd/load_env.sh || exit 1
+[ -n "${2:-}" ] || pd_require DECODE_IP || exit 1
+pd_require EVALDATA || exit 1
+U=${2:-http://$DECODE_IP:8000/v1}
+export EVALDATA PY=${PY:-python3} MODEL=${MODEL:-deepseek-ai/DeepSeek-V4.1-Flash}
 mkdir -p $O
 bash $HERE/run_evals.sh $U $O
 $PY $HERE/eval_acc.py --url $U --model $MODEL --task aime --data $EVALDATA/aime2025.json \

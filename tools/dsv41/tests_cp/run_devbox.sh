@@ -4,14 +4,18 @@
 # values are the code defaults of sglang_neuron/models/dsv41 (pass ENV=VAL only for a deliberate A/B).
 #   run_devbox.sh full16 "tests_cp/dev_full.py --names fr,qa --tail 128 --repeat 1" DEVFULL_WDUMP=fr,qa DEVFULL_WDIR=/tmp/w
 # Output: $DEVPF/runs/<tag>.log (ends with EXIT=<rc>), <tag>.env (the environment and the tree hashes at launch).
-# Site settings (pd.env or the environment): NEURON_ENV, SGLANG_SRC, HY4PF_SRC as node_env.sh; DEVPF: run directory
-# (default /mnt/nvme/dsv41/devpf_clean; its cache/ is this checkout's own compile cache: an empty one compiles every
-# program first, ~12 min); DSV41PF_WCACHE: the engine's weight cache (node-local, weight-derived).
-# The NeuronCores must be free: the script waits while any process holds /dev/neuron*.
+# Site settings, all required (pd.env or the environment; no built-in paths): NEURON_ENV, SGLANG_SRC, HY4PF_SRC, PF_ROOT
+# as node_env.sh; DEVPF: the run directory (its cache/ is this checkout's own compile cache: an empty one compiles
+# every program first, ~14 min for the 16-prompt run against ~10 min warm); DSV41PF_WCACHE: the engine's weight cache
+# (node-local, weight-derived); MODEL_DIR: the checkpoint.
+# The NeuronCores must be free: the script waits while a process holds /dev/neuron*, at most HOLDERS_WAIT_S seconds
+# (default 3600), then fails and names the holders. HOLDERS_IGNORE="pid pid ...": unrelated idle processes that keep
+# cores open and are not to be waited for.
 T=${1:?tag}; SCRIPT=${2:?script and args}; shift 2
 HERE=$(cd "$(dirname "$0")" && pwd)
-source $HERE/../pd/node_env.sh prefill || exit 1
-P=${DEVPF:-/mnt/nvme/dsv41/devpf_clean}; R=$P/runs; mkdir -p $R $P/tmp $P/cache/{neff,hlo,nki,neff_local}; rm -f $R/$T.done
+source $HERE/../pd/node_env.sh prefill && pd_require DEVPF DSV41PF_WCACHE MODEL_DIR || exit 1
+export DSV41PF_WCACHE DSV41_MODEL=$MODEL_DIR  # (dsv41pf.weights reads the checkpoint from DSV41_MODEL)
+P=$DEVPF; R=$P/runs; mkdir -p $R $P/tmp $P/cache/{neff,hlo,nki,neff_local}; rm -f $R/$T.done
 cd $HERE/..
 export BS_TREE=$DSV41_REPO/sglang_neuron/models/dsv41
 export DSV41PF_CACHE=$P/cache TORCH_NEURONX_NEFF_CACHE_DIR=$P/cache/neff TORCH_NEURONX_HLO_CACHE_DIR=$P/cache/hlo \
@@ -22,8 +26,15 @@ export NEURON_RT_DBG_ENFORCE_RDH_LOCAL_HANDSHAKE=1 NEURON_RT_DBG_ENFORCE_RDH_GLO
 export NEURON_RT_EXEC_TIMEOUT=120 MASTER_ADDR=127.0.0.1
 if [ "${PF_MALLOC:-1}" = 1 ]; then export MALLOC_MMAP_THRESHOLD_=1048576 MALLOC_TRIM_THRESHOLD_=67108864; fi
 for a in "$@"; do export "$a"; done
-holders() { for p in $(ls /proc | grep -E "^[0-9]+$"); do ls -l /proc/$p/fd 2>/dev/null | grep -q /dev/neuron && echo $p; done | wc -l; }
-while [ "$(holders)" != 0 ]; do sleep 15; done
+holders() { for p in $(ls /proc | grep -E "^[0-9]+$"); do [ -n "${HOLDERS_IGNORE:-}" ] && echo " $HOLDERS_IGNORE " | grep -q " $p " && continue; ls -l /proc/$p/fd 2>/dev/null | grep -q /dev/neuron && echo $p; done; }
+t0=$(date +%s)
+while h=$(holders); [ -n "$h" ]; do
+  if [ $(( $(date +%s) - t0 )) -ge ${HOLDERS_WAIT_S:-3600} ]; then
+    echo "RUN_DEVBOX_FAILED $T: NeuronCores still held after ${HOLDERS_WAIT_S:-3600} s by pids $(echo $h | tr '\n' ' ')(stop them, or list idle unrelated ones in HOLDERS_IGNORE)" >&2
+    echo "EXIT=holders" > $R/$T.log; exit 3
+  fi
+  sleep 15
+done
 { echo "== env at launch ($(date -u +%T))"; env | grep -E "^(DSV41|NEURON_RT|MALLOC|BS_TREE|PYTHONPATH)" | sort
   echo "== tree $BS_TREE dsv41cp $(cd $BS_TREE && find dsv41cp -name '*.py' | sort | xargs cat | md5sum | cut -c1-8) dsv41pf $(cd $BS_TREE && find dsv41pf -name '*.py' | sort | xargs cat | md5sum | cut -c1-8)"; } > $R/$T.env
 timeout ${RUN_TIMEOUT:-7200} python -m torch.distributed.run --nproc-per-node 64 --master-port ${MASTER_PORT:-29887} $SCRIPT > $R/$T.log 2>&1; echo "EXIT=$?" >> $R/$T.log

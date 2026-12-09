@@ -33,7 +33,8 @@ echo "  dsv41cp $(cd $M && find dsv41cp -name '*.py' | sort | xargs cat | md5sum
      "dsv41gk $(cd $M && find dsv41gk -name '*.py' | sort | xargs cat | md5sum | cut -c1-8) dsv41serve $(cd $M && find dsv41serve -name '*.py' | sort | xargs cat | md5sum | cut -c1-8)"
 cat <<NEXT
 next:
-  1. edit $E (PREFILL_IP, DECODE_IP, the remote runner, site paths)
+  1. edit $E: replace every "<...>" placeholder a script you run needs and check the paths (the scripts have no
+     built-in paths and refuse a missing or placeholder setting)
   2. host check:   python3 $R/tools/dsv41/verify/host_check.py
   3. dev box:      $R/tools/dsv41/tests_cp/gate_devbox.sh   (REF_WDIR=<the release build's dumps>)
   4. PD pair:      install to the SAME path on both nodes, then $R/tools/dsv41/pd/fresh_pd.sh <tag> from the driver

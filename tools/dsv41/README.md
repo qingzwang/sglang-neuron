@@ -38,7 +38,7 @@ reference activations and compile caches are built on each node.
   the instance and EFA setup, which is the same), instance store at `/mnt/nvme`. Host `vm.max_map_count` well above
   65530 on the prefill node (glibc mmap thresholds), root for the C-state switch in `serve_pd.sh`.
 - The Neuron SDK venv with torch-neuronx 2.14 and NKI 0.7, and an environment script that puts it on `PATH` and sets
-  `SGLANG_PLATFORM=neuron` (`NEURON_ENV`, default `/mnt/nvme/work/hy4/env.sh`).
+  `SGLANG_PLATFORM=neuron` (`NEURON_ENV`).
 - SGLang at the revision the platform patches are pinned to (`sglang_neuron/sglang_patches/upstream_pins.json`; the
   release ran `43881a719e`), as `SGLANG_SRC`; the NIXL python overlay (`tools/build_nixl.sh`), as `NIXL_OVERLAY`;
   `deepseek-recipe` installed into `<role root>/env/recipe_pkg` (`pip install --no-deps --target ... deepseek-recipe`).
@@ -46,7 +46,7 @@ reference activations and compile caches are built on each node.
   - decode: the `hy4gk` package (its vendored `nkilib`: MoE, MTP tail, mHC / residual helpers) as `HY4GK_SRC`, and
     the patched kaena tree (`nkilib.models.glm53_trn2...indexer_topk_*`) as `KAENA`;
   - prefill: `hy4pf` (`hy4pf.glm_kernels.tp_pieces_gather`) as `HY4PF_SRC`; `nkilib` from the venv.
-- The checkpoint at `MODEL_DIR` (default `/mnt/nvme/models/DeepSeek-V4.1-Flash`).
+- The checkpoint at `MODEL_DIR` (the engines' host code also names `/mnt/nvme/models/DeepSeek-V4.1-Flash` directly).
 - The data root `/mnt/nvme/dsv41` on both nodes (the engines read these paths as written):
   - `hf/inference/` and `hf/chat_template.jinja`: the checkpoint repository's `inference/` directory (its
     `config.json`, `model.py`, `engram.py`) and chat template (the prefill role reads the template from
@@ -66,8 +66,10 @@ reference activations and compile caches are built on each node.
    verifies the files). The compiled-program cache keys include source paths: a cache compiled from another path
    misses every program.
 2. Copy `pd/pd.env.example` to `pd/pd.env` on the driver and on both nodes; set `PREFILL_IP`, `DECODE_IP`, the remote
-   runner (`PD_REMOTE=ssh` or `ssm` with its hosts / instance ids) and `DSV41_REPO`; uncomment the site paths that
-   differ from the defaults.
+   runner (`PD_REMOTE=ssh` or `ssm` with its hosts / instance ids), `DSV41_REPO`, and check every path. The scripts
+   have no built-in paths: each reads `pd.env` through `pd/load_env.sh` (every assignment exported, so the engines see
+   them; a variable already exported by the caller wins) and stops with `PD_ENV_FAILED` when the file does not source
+   cleanly or a setting it needs is missing or still a `<placeholder>`.
 3. Once per node: the prerequisites above (`pd/build_stores.sh` on the decode node, `pd/build_token_map.sh` on the
    prefill node).
 4. From the driver: `pd/fresh_pd.sh <tag>` (stop, 80 s, start prefill + decode, balancer on the decode node `:8000`,
@@ -136,7 +138,11 @@ Host (no NeuronCore, a few minutes):
 
 One node, 64 ranks (`tests_cp/`, the prefill engine; ~1 h warm): `tests_cp/gate_devbox.sh` runs the release gates:
 16-prompt bitwise against a reference build's dumps (`REF_WDIR`), the boundary suite, cached finals at 2K / 105K / 1M,
-a 105K cold, 300 dense colds. `tests_cp/run_devbox.sh <tag> "<script args>"` runs one test.
+a 105K cold, 300 dense colds. `tests_cp/run_devbox.sh <tag> "<script args>"` runs one test. Settings (`pd.env`):
+`DEVPF` (run directory and this checkout's compile cache), `DSV41PF_WCACHE`, `MODEL_DIR` and the prefill paths of
+`node_env.sh`. A run waits for the NeuronCores to be free, at most `HOLDERS_WAIT_S` seconds (3600), then fails naming
+the holding pids; `HOLDERS_IGNORE="pid pid ..."` lists unrelated idle processes that keep `/dev/neuron*` open and are
+not to be waited for.
 
 PD pair (from the driver, after `fresh_pd.sh`):
 - probes: `tests/pd_soak.py` records identity probes during a soak; `tests/check_probes.py <probe log> --url ...`
@@ -152,9 +158,16 @@ PD pair (from the driver, after `fresh_pd.sh`):
 
 ## Expected numbers
 
-Dev box (prefill engine, async wall of a final with 1,800 new tokens; cp_split11): 2K 0.269-0.275 s, 105K
-0.288-0.291 s, 1M 0.493-0.512 s; 105K cold 3.616 s; 16 prompts bitwise to cp_split10; 300 dense colds without a
-stall.
+One node (prefill engine cp_split11, release configuration, 1M context; cp_split10 in parentheses):
+
+| | cp_split11 |
+|---|---|
+| 16 gate prompts (`dev_full.py --tail 128`, window dumps) | bitwise 16/16 to cp_split10 (logits, win_head, win_tail, dspark_win) |
+| cached final, 1,800 new tokens, async median: 2K / 105K / 1M | 0.271 / 0.290 / 0.505 s (0.303 / 0.322 / 0.534) |
+| 105K cold | 3.616 s (3.653) |
+| 300 dense ~100K colds (`stress_cold.py`) | 300/300, no runtime hang report |
+| HBM | ~21.5 GiB a physical core (total; tensors peak ~21.9-22.0), cp_split10's level |
+| first start into an empty compile cache (the 16-prompt run's 32 programs) | ~862 s compile + first run, against ~610 s loading from a warm cache |
 
 PD pair. cp_split11's PD acceptance run (evals + AgentX agxH16) had not been made when this was written; it is
 bitwise to cp_split10 on the 16 gate prompts, so the accuracy below is the expectation and the TTFT / final floor
