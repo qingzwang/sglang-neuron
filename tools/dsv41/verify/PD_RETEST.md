@@ -37,7 +37,7 @@ already the nodes' paths; what has to be set or checked:
 | setting | value for the PD pair |
 |---|---|
 | `PREFILL_IP`, `DECODE_IP` | the two nodes' private addresses |
-| `PD_REMOTE` + its hosts / ids | `ssm` with `AWS_REGION`, `PD_SSM_PREFILL`, `PD_SSM_DECODE`, or `ssh` with the two hosts |
+| `PD_REMOTE` + its hosts / ids | `ssm` with `PD_SSM_REGION` (passed as `--region`; `AWS_REGION` / `AWS_DEFAULT_REGION` of the driver's shell are not used), `PD_SSM_PREFILL`, `PD_SSM_DECODE`, or `ssh` with the two hosts |
 | `DSV41_REPO` | `$T/sglang-neuron` (already set) |
 | `PF_ROOT`, `DEC_ROOT` | the existing run directories (example values): their `hf/chat_template.jinja` and `env/recipe_pkg` are reused; logs go to `$PF_ROOT/logs`, `$DEC_ROOT/logs` under new names |
 | `DSV41CP_ENGRAM_TOKEN_MAP` | the prefill node's existing node-local map (example value); `md5sum` must give the value the release recorded (51370884...). If absent: `tools/dsv41/pd/build_token_map.sh` on the prefill node |
@@ -69,8 +69,12 @@ starts from the clean checkout. Nothing is passed besides per-run settings:
 - Proof of the build, on the prefill node (`$PF_ROOT/logs/pf_clean1.log`): the scheduler processes' environment has
   NO `DSV41CP_*` / `DSV41PF_*` build switch other than `DSV41PF_TRACE`, `DSV41PF_WARM`, `DSV41PF_MAXP`,
   `DSV41PF_SYNC_PROGRAMS=0`, `DSV41PF_CACHE`, `DSV41PF_WCACHE`, `DSV41CP_ENGRAM_TOKEN_MAP`; the log shows the ENC2
-  encoder and the fence installed in `enc` mode; compile commands carry `--layer-unroll-factor=0`;
+  encoder and the fence installed in `enc` mode;
   `NEURON_RT_EXEC_TIMEOUT=120`; HBM about 21.2-21.5 GiB a core with HiCache attached; no `Traceback`.
+- Proof that the programs were compiled without module reuse (`DSV41PF_NO_MODULE_REUSE=1`, the default): the
+  preserved neuronx-cc command lines of the fresh cache carry `--layer-unroll-factor=0`, or the large layer-program
+  NEFFs have the unrolled size (single-module programs are about 35% larger: ~12-14 MB against ~9-10.6 MB with
+  module reuse). Byte differences between NEFFs of the same cache key prove nothing (non-deterministic metadata).
 - Loaded code: `python -c "import dsv41cp, dsv41serve; print(dsv41cp.__file__)"` inside `node_env.sh` must print a
   path under `$T`.
 
@@ -78,9 +82,9 @@ starts from the clean checkout. Nothing is passed besides per-run settings:
 
 1. Probes: `python3 tests/check_probes.py <probe log of an earlier soak> --url http://$DECODE_IP:8000 --n 16`
    (cp_split10: first word 16/16, exact 8/16).
-2. Smoke and dense colds: `python3 tests/fp8_dump_reqs.py --url http://$DECODE_IP:8000`, then
-   `python3 tests/pd_requests.py --mode dense --n 150 --url http://$DECODE_IP:8000` (`DSV41_TESTDATA` holds
-   `agx_corpus.txt`): 150/150 status 200, no hang report (`Suspected hang in collectives`, `missing collectives
+2. Smoke and dense colds (`export DSV41_TESTDATA=<its directory>` first: these two read `agx_corpus.txt` from the
+   environment, not from `pd.env`): `python3 tests/fp8_dump_reqs.py --url http://$DECODE_IP:8000`, then
+   `python3 tests/pd_requests.py --mode dense --n 150 --url http://$DECODE_IP:8000`: 150/150 status 200, no hang report (`Suspected hang in collectives`, `missing collectives
    status`) and no `PD_PREFILL_EXIT` in the prefill log; decode log without `Traceback`, `gather_bad` 0.
 3. Accuracy (still the `AL=0` pair): `EVALDATA=... REF=<the cp_split10 result directory> evals/evals_pd.sh <outdir>`.
    Expected within run noise of GSM8K 96.89 / MMLU-Pro 85.70 / AIME greedy 66.67 / AIME x8 pooled 72.64.

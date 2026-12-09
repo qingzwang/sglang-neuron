@@ -4,13 +4,15 @@
 # would otherwise hide a mid-point restart), decode Tracebacks, and a stall (client log silent for STALL_MIN, 20 min).
 # A prefill exit (PD_PREFILL_EXIT / PREFILL_WATCHDOG) or a decode Traceback VOIDS the point: the watcher writes
 # $RUNS/results_<run>/VOID with the reason (the run is not a result even if the client finishes).
-# Exits when the client log has EXIT= (prints the client's last lines and VALID / VOID).
+# Exits when the client log has EXIT= (prints the client's last lines and VALID / VOID), or after WATCH_MAX_S seconds
+# (default 21600) with WATCH_TIMEOUT and the point VOID: it never waits forever on a client that died without EXIT=.
 R=${1:?run}
 HERE=$(cd "$(dirname "$0")" && pwd); PD=$HERE/../pd
 source $PD/load_env.sh && pd_require PF_ROOT DEC_ROOT || exit 1
 RUNS=${RUNS:-$PWD/runs/agentx}; L=$RUNS/$R.client.log; OUT=$RUNS/results_$R
 PFL=$PF_ROOT/logs/pf_$R.log; DCL=$DEC_ROOT/logs/dec_$R.log
 STALL=$(( ${STALL_MIN:-20} * 60 ))
+WMAX=${WATCH_MAX_S:-21600}
 pe=0; pf=0; pt=0; t0=$(date +%s); last=$(date +%s); size=0
 void() { mkdir -p $OUT; echo "$(date -u +%FT%TZ) $*" >> $OUT/VOID; echo "VOID: $*"; }
 while :; do
@@ -32,5 +34,6 @@ while :; do
     [ -e $OUT/VOID ] && echo "POINT VOID: $(cat $OUT/VOID | tr '\n' ' ')" || echo "POINT VALID (no prefill exit / decode Traceback seen)"
     break
   fi
+  if [ $(( $(date +%s) - t0 )) -ge $WMAX ]; then void "watcher timeout: no client EXIT= after $WMAX s"; echo "WATCH_TIMEOUT POINT VOID"; exit 3; fi
   sleep 60
 done

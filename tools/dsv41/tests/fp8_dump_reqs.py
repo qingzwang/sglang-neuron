@@ -5,6 +5,9 @@ DSV41_DUMP_SLOT on): serial greedy 16-token requests, each cold except the reuse
 import argparse, http.client, json, os, random, time
 ap = argparse.ArgumentParser(); ap.add_argument("--url", default="http://127.0.0.1:8000"); a = ap.parse_args()
 host, port = a.url.split("//")[1].split(":")
+if not os.environ.get("DSV41_TESTDATA"):
+    raise SystemExit("set DSV41_TESTDATA (the directory holding agx_corpus.txt; tools/dsv41/pd/pd.env names it, "
+                     "export it or source tools/dsv41/pd/load_env.sh first)")
 corpus = open(os.path.join(os.environ["DSV41_TESTDATA"], "agx_corpus.txt")).read(); CPT = 3.6; rng = random.Random(int(time.time()))
 
 

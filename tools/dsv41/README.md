@@ -90,9 +90,10 @@ reference activations and compile caches are built on each node.
    verifies the files). The compiled-program cache keys include source paths: a cache compiled from another path
    misses every program.
 2. Copy `pd/pd.env.example` to `pd/pd.env` on the driver and on both nodes; set `PREFILL_IP`, `DECODE_IP`, the remote
-   runner (`PD_REMOTE=ssh` or `ssm` with its hosts / instance ids), `DSV41_REPO`, and check every path. The scripts
+   runner (`PD_REMOTE=ssh` with its hosts, or `ssm` with `PD_SSM_REGION` and the instance ids), `DSV41_REPO`, and check every path. The scripts
    have no built-in paths: each reads `pd.env` through `pd/load_env.sh` (every assignment exported, so the engines see
-   them; a variable already exported by the caller wins) and stops with `PD_ENV_FAILED` when the file does not source
+   them; `pd.env` wins over the calling environment for what it assigns, except a caller's `PD_REMOTE` and the `K=V`
+   arguments of `start_node.sh`: `pd/load_env.sh`'s header) and stops with `PD_ENV_FAILED` when the file does not source
    cleanly or a setting it needs is missing or still a `<placeholder>`.
 3. Once per node: the prerequisites above (`pd/build_stores.sh` on the decode node, `pd/build_token_map.sh` on the
    prefill node).
@@ -259,4 +260,8 @@ should be slightly better:
   kernel is closer to fp64 than the path it replaced; accuracy is gated on the PD evals.
 - `hy4gk`, the patched kaena tree and `hy4pf` are external to this repository (Prerequisites).
 - A new checkout path or any kernel source change recompiles every program on the first start.
+- Proving on a node that the prefill programs were compiled without module reuse: use the preserved neuronx-cc
+  command lines (`--layer-unroll-factor=0`) or the size of the large layer-program NEFFs (an unrolled single-module
+  program is about 35% larger, e.g. ~12-14 MB against ~9-10.6 MB). Byte differences between NEFFs of the same cache
+  key are NOT evidence: NEFFs carry non-deterministic metadata.
 - AgentX c32 was not measured on this release (a c32 point on an earlier build was prefill-bound).

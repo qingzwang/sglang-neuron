@@ -6,7 +6,7 @@
 # limit_s with requests in flight -> STALL: pd_hang_capture.sh into logs/hang_<tag>_<time>/ (py-spy dump of every rank,
 # sysfs core counters, /dev/shm launch traces, neuron-ls), then the STALL line.
 # Output: logs/stall_<tag>.txt (a heartbeat line every 60 s, STALL lines). Stops when logs/stall_<tag>.stop exists or
-# no scheduler has run for 2 min. (logs = $PF_ROOT/logs)
+# no scheduler has run for 2 min (so it ends with the pair; it is bounded by the server's life). (logs = $PF_ROOT/logs)
 T=${1:?tag}; LIM=${2:-60}
 HERE=$(cd "$(dirname "$0")" && pwd)
 source $HERE/load_env.sh && pd_require PF_ROOT || exit 1

@@ -118,6 +118,8 @@ def roundtrip(name, t):
 
 
 if __name__ == "__main__":
+    if not sys.argv[1:] and not os.environ.get("DSV41_TESTDATA"):
+        raise SystemExit("pass slot dump files, or set DSV41_TESTDATA (its gkdump/ directory is read)")
     fs = sys.argv[1:] or sorted(glob.glob(os.path.join(os.environ["DSV41_TESTDATA"], "gkdump", "slot*_r*_*_P*.pt")))
     allok = True
     for f in fs:
