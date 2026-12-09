@@ -7,7 +7,7 @@ HiCache's indices pass untranslated and every rank moves its own share with the 
 Write-through, eviction, prefix-hit reload: SGLang's HiRadixCache. Nothing in the hand-off is cached: win_tail /
 dspark_win / carry_r2 are recomputed by every final call.
 
-Wiring (dsv41serve, the integration agent's files): bind_engine(engine) once the stores exist (configure_kv_cache),
+Wiring (dsv41serve): bind_engine(engine) once the stores exist (configure_kv_cache),
 and the accounting pool's
 
     def neuron_host_pool(self, *, page_size, host_size, pool_label="kv"):

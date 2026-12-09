@@ -1,4 +1,4 @@
-"""kvfp8_ref.py: CPU reference of the trn2 FP8 KV records (proposal 12-07) and a bitwise round-trip check on real
+"""kvfp8_ref.py: CPU reference of the trn2 FP8 KV records and a bitwise round-trip check on real
 GK caches. Every DSv4.1 cache row is already the checkpoint's fake-quant output (hf/inference/model.py):
   window KV   act_quant(kv, 32, ue8m0)                -> MXFP8: e4m3fn x 2^e per 32 dims
   compressed  fp4_act_quant(latent, 16, e4m3 scale)    -> NVFP4: e2m1 x e4m3fn scale per 16 dims
@@ -12,7 +12,7 @@ Records (bytes a row):
   comp  [512 fp8 codes of the e2m1 grid value | 32 bf16 scales]  576 B (bf16 1024): per-16 scales (e4m3fn values,
         exact in bf16); consumers dequantize (codes x scale -> bf16 is exact)
   win   [512 e4m3fn code bytes | 16 ue8m0 exponents]          528 B (bf16 1024): the reference's own MXFP8 bytes
-        (FROZEN CONTRACT v1, KV_FP8_DESIGN.md 6.1: codes are e4m3fn bit patterns everywhere; trn2 e4m3 shares them
+        (FROZEN CONTRACT v1: codes are e4m3fn bit patterns everywhere; trn2 e4m3 shares them
         for |v| < 256, so comp / idx codes are castable as they are)
 usage: python kvfp8_ref.py [dump.pt ...]   (DSV41_DUMP_SLOT dumps; default: prefill/runs/gkdump/*.pt)"""
 import glob, sys
@@ -63,7 +63,7 @@ def dec_comp(c, s):
 
 
 def enc_win(x):
-    """FROZEN CONTRACT v1 (KV_FP8_DESIGN.md 6.1): [N, 512] -> codes [N, 512] uint8 (e4m3fn bit patterns of x / 2^e),
+    """FROZEN CONTRACT v1: [N, 512] -> codes [N, 512] uint8 (e4m3fn bit patterns of x / 2^e),
     exponents [N, 16] uint8 (ue8m0: e + 127), e = ceil(log2(max(amax, 1e-4) / 448)) per 32 dims (the reference's
     act_quant scale rule)."""
     x = _f64(x)
@@ -166,7 +166,7 @@ def idx_from_records(rec):
     return dec_idx(codes, sc)
 
 
-SCONST = 2.0 ** -5  # the const-ready writer rule (12-07): every index key at S = 2^-5 when exact under it
+SCONST = 2.0 ** -5  # the const-ready writer rule: every index key at S = 2^-5 when exact under it
 
 
 def enc_idx_const(x):

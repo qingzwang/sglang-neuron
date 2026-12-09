@@ -1,4 +1,4 @@
-"""Host codec of the FP8 KV records (contract v1, docs/KV_FP8_DESIGN.md 6.1); bitwise the golden codec
+"""Host codec of the FP8 KV records (contract v1); bitwise the golden codec
 tests/kvfp8_ref.py (the round trip is checked there). Index keys: per KB-key block, [128 d][KB keys] e4m3 codes
 pre-transposed, then the KB fp32 row scales 2^ceil(log2(rowmax / 224)) (zero rows: rowmax 1)."""
 import ml_dtypes
@@ -115,7 +115,7 @@ def fq_mxfp4(x, block=32):
     return (r * sc).reshape(sh).to(torch.bfloat16)
 
 
-# ---------------- Stage A (12-07): FP8 records pushed into a decode staging buffer, converted at admit ----------------
+# ---------------- Stage A: FP8 records pushed into a decode staging buffer, converted at admit ----------------
 COMP_REC = 576  # 512 e4m3fn code bytes (e2m1-grid values) + 32 bf16 per-16 scales
 IDX_KB = {"r1": 32, "r2": 16}  # keys a tile (contract v1.1: IDX1 32, IDX2 16)
 

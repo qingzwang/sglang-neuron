@@ -1,4 +1,4 @@
-"""nrt_prof.py (ported from Hy4 hy4gk_dfly/nrt_prof.py, 12-07): an in-process Neuron device profile of a chosen GK step
+"""nrt_prof.py (ported from Hy4 hy4gk_dfly/nrt_prof.py): an in-process Neuron device profile of a chosen GK step
 costs device memory from the first program on and ran the GK decode out of HBM at load).
 
 The runtime calls `window(step, active)` once a step on every rank (ranks step in lockstep, so all of them open and

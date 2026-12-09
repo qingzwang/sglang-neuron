@@ -5,7 +5,7 @@ runtime_core: win / comp_r1 / comp_r2 / idxk_r1 / idxk_r2 / dwin, rows [0, P)), 
 must equal the decode replica's row bit for bit, on each of the slot's 4 decode ranks. Prints per room and region the
 rows compared / different, then PUSH_ORACLE_PASS or PUSH_ORACLE_FAIL.
 
-FP8 push (DSV41_XFER_FP8=1, E1; 12-08): a pushed comp / idx item that is an FP8 record (contract v1 / v1.1: comp rows
+FP8 push (DSV41_XFER_FP8=1, E1): a pushed comp / idx item that is an FP8 record (contract v1 / v1.1: comp rows
 of 576 B, idx one pair tile an item of 132 B a key; told from the bf16 rows by its width) is decoded on the host
 (codes x scales, exact) and its rows compared bitwise with the decode's bf16 caches AFTER the admit's device
 conversion: one check of the push's byte alignment (item -> kv_stage offset), the layout of the record and the

@@ -1,4 +1,4 @@
-"""S1: the speed-capable bounded tail (12-07, bounded replay adopted). Behind DSV41CP_BOUNDED_TAIL (default ON since cp_split8; =0 the 3,584-row tail), active only with
+"""S1: the speed-capable bounded tail (bounded replay adopted). Behind DSV41CP_BOUNDED_TAIL (default ON since cp_split8; =0 the 3,584-row tail), active only with
 DSV41CP_BOUNDED_REPLAY on (dsv41cp/bounded.py); off = today's exact-shape tail (3,584 rows), unchanged.
 
 Under the bounded rule (bounded.py) the decoder layers L20-39 need only the rows of positions [P - 128, P): a query
@@ -12,7 +12,7 @@ position). So the tail step shrinks from 3,584 to N = 512 rows:
     multiples) -- so a tail row's residual stream is still on its own CP index: the tail streams stay a TP all-gather
     + row pick (tail.tail_streams, unchanged), no new collective. 8 residual rows a rank (R = 8).
     (Why not 128 rows: 128 = 4 blocks of 32 -> only 4 of the 16 CP indices would hold rows; a 2-row-block dealing
-    would move streams across CP indices (an extra world gather). Measured 12-06: tail 233 ms at 512 rows vs ~219 ms
+    would move streams across CP indices (an extra world gather). Measured tail 233 ms at 512 rows vs ~219 ms
     fitted at 128 (105K) -- 14 ms.)
   * the final plan: the final encoder sub-chunk starts at floor512(min(S, floor512(T0))) when that fits one sub-chunk
     (today: always tail_start(P) = ceil512(P) - 3584, plus a separate sub-chunk for [S, tail_start) when n_new > ~3.5K);

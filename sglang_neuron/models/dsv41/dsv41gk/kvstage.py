@@ -1,4 +1,4 @@
-"""kvstage.py: the decode staging buffer kv_stage of FP8-KV Stage A (docs/KV_FP8_DESIGN.md; contract v1.1 records).
+"""kvstage.py: the decode staging buffer kv_stage of FP8-KV Stage A (contract v1.1 records).
 Pure Python (the prefill imports it too: no torch / neuron). One kv_stage (uint8) on each decode rank = one slot
 (slot = rank // 4; the slot's 4 ranks each hold a full replica). Regions at ABSOLUTE positions, so a push of rows
 [R, P) lands where the admit's conversion reads it; regions 4 KiB aligned.

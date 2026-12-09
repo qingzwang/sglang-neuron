@@ -7,7 +7,7 @@ steps on every rank. SGLang's own pools are the shim config's tiny MHA pool, whi
 core's caches.
 
 Environment:
-  DSV41_STORE         the weight store (default /mnt/nvme/dsv41/store)
+  DSV41_STORE         the weight store (required)
   DSV41_CTX           positions a slot holds (default 16384; the kernels' cache shapes)
   DSV41_SYNTHETIC_AL  golden-AL synthetic acceptance (benchmark only): a mean acceptance length, e.g. 3.51 (AgentX /
                       InferenceX golden AL of DeepSeek-V4.1-Flash, thinking on, 5 drafts); unset / 0 = real acceptance
@@ -25,6 +25,7 @@ import time
 import torch
 from torch import nn
 
+from dsv41serve import paths as _paths
 from sglang_neuron.models.base import NeuronModel
 
 logger = logging.getLogger(__name__)
@@ -43,7 +44,7 @@ def _install_wq_tree_fix() -> None:
     every scheduling pass reset()s it and inserts each short-prefix waiting request's whole prompt (an array('q') key
     + a torch.bool value of 1 B a token). reset() only swaps in a new root; the old tree is a reference cycle
     (child.parent <-> parent.children), freed only by the cyclic GC, which barely runs after SGLang's gc.freeze(): on
-    the PD prefill (1M-token prompts, 64 ranks) the old trees piled up (hc11 census: orphan TreeNodes holding 95-138M
+    the PD prefill (1M-token prompts, 64 ranks) the old trees piled up (a census: orphan TreeNodes holding 95-138M
     key tokens a rank after 5 min; ~4-5 GiB/min node-wide). On a SIMULATED tree (no req_to_token_pool) reset() now
     dismantles the old tree (children / parent / key / value dropped), so reference counting frees it at once.
     DSV41_WQ_TREE_DISMANTLE=0: off."""
@@ -117,7 +118,7 @@ class DSV41GKForCausalLM(NeuronModel):
         super().__init__()
         self.hf_config = config
         self.start_layer, self.end_layer = 0, int(config.num_hidden_layers)
-        self.store = os.environ.get("DSV41_STORE", "/mnt/nvme/dsv41/store")
+        self.store = _paths.store()
         self.ctx = int(os.environ.get("DSV41_CTX", "16384"))
         self.synthetic_al = env_float("DSV41_SYNTHETIC_AL")
         self.dspark = os.environ.get("DSV41_NO_DSPARK", "0") != "1"

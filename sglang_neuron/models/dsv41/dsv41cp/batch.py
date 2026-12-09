@@ -1,4 +1,4 @@
-"""Batched finals (12-06 design, step 1): several requests' final segments in ONE encoder sub-chunk of n rows.
+"""Batched finals (design, step 1): several requests' final segments in ONE encoder sub-chunk of n rows.
 
 Each segment j covers true positions [S_j, S_j + n_j) of request j (S_j, n_j multiples of 512; the request's final segment
 [tail_start(P_j), ceil512(P_j)) in exact mode), at chunk offsets [base_j, base_j + n_j) (base_j = sum of the earlier n's).

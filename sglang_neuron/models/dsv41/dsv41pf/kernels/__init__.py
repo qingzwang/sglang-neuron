@@ -279,7 +279,7 @@ def _rr_score(q, kc, w):
 def rerank_fp32(cand, q, keys, w, bound, k=512, lower=None, score=None):
     """The exact FP32 top-k of the indexer score among BF16 candidates [R, C] (C >= k), ties by the lowest key
     position: score = sum_h w[h] * relu(q[h] . key) with q / keys / w as given (bf16 values), every product and sum in
-    FP32 (the rule agreed with the decode GK's indexer, 12-04). Positions > bound (canonical early-row candidates) are
+    FP32 (the rule agreed with the decode GK's indexer). Positions > bound (canonical early-row candidates) are
     ineligible; a row with fewer than k eligible keys gets -1 in the rest. Returns int32 [R, k] in ascending position."""
     pos = torch.sort(cand.to(torch.int32), dim=-1).values  # ascending: XLA's top-k keeps the lower index on ties
     ok = ((pos >= 0) if lower is None else (pos >= lower.to(torch.int32)[:, None])) & (pos <= bound.to(torch.int32)[:, None])

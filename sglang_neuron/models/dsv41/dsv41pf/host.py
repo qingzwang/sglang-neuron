@@ -10,9 +10,10 @@ import types
 import numpy as np
 import torch
 
+from dsv41pf import paths as _paths
 from dsv41pf.weights import Ckpt
 
-INFERENCE = "/mnt/nvme/dsv41/hf/inference"
+INFERENCE = _paths.hf_inference()
 BUCKETS = (2048, 4096, 8192, 16384)
 TAIL = 128
 
@@ -44,7 +45,7 @@ def _eg_bg():
 
 
 class HostTables:
-    def __init__(self, ck: Ckpt, cfg: dict, tokenizer=None, cache_dir="/mnt/nvme/dsv41/prefill/cache"):
+    def __init__(self, ck: Ckpt, cfg: dict, tokenizer=None, cache_dir=None):
         self.cfg = cfg
         self.embed = ck.memmap("embed.weight")  # [V, 10240] bytes (bf16 rows)
         self.eg_layers = list(cfg["engram_layer_ids"])
@@ -75,7 +76,7 @@ class HostTables:
             if tok is None:
                 from transformers import AutoTokenizer
 
-                tok = AutoTokenizer.from_pretrained("/mnt/nvme/models/DeepSeek-V4.1-Flash")
+                tok = AutoTokenizer.from_pretrained(_paths.model_dir())
             st = NgramHashState(args, layout, tok)
             self._hash = (st.multipliers.numpy(), st.primes.numpy(), st.offsets.numpy(), st.token_map.numpy(),
                           int(st.pad_id), layout.max_ngram_size)
@@ -175,7 +176,7 @@ class Head:
 
         h = rmsnorm(x.view(1, -1).to(torch.bfloat16), self.norm)
         # the [1, 5120] x [5120, 129280] fp32 GEMV reads 2.6 GB: ~200 ms on the 1 thread torchrun / SGLang leave a rank
-        # (12-06 profile: 0.20 s of a 0.97 s final). DSV41PF_HEAD_THREADS=N (default 1 = unchanged): N threads, capped
+        # (profile: 0.20 s of a 0.97 s final). DSV41PF_HEAD_THREADS=N (default 1 = unchanged): N threads, capped
         # at the rank's CPU affinity; the thread count is fixed per process, so the logits stay call-to-call identical.
         nt = min(HEAD_THREADS, len(os.sched_getaffinity(0)))
         if nt <= 1:

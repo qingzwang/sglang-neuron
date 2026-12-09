@@ -748,13 +748,13 @@ def dsv41_moe_decode_layer(
     expert_hook=None,
     lane_pe=None,  # perf: dispatch lane load via PE transposes (None: DSV41_PERF_LANE_PE, default on)
     skip_experts: bool = False,  # perf (off): dynamic weight-DMA skip of unrouted experts; needs < 4 GB weight
-    # offsets (layers < 30 of rgu_w_all) and DSV41_PERF_SKIP_EXPERTS=1; slower (SWDGE), see PERF_LOG e22
+    # offsets (layers < 30 of rgu_w_all) and DSV41_PERF_SKIP_EXPERTS=1; slower (SWDGE)
     publish_affinities: bool = False,  # debug (DSV41_DEBUG_ROUTE): also return the gathered dense [T_ep, E] affinities
 ):
     """One DeepSeek-V4.1 MoE layer (giga-internal): the lane-owned ``[T_shard, H]`` MLP delta (``direct_out``: the
     core-barriered full rows, which each program may read whole)."""
     # DSV41_MOE_W8A16=1 (accuracy A/B, default OFF): the target's experts W8A16 on bf16 gathered rows (the tested
-    # debug_part="bf16" path: no FP8 dispatch quantization, no double_row; MOE_LOG cos 0.99999 vs 0.9995 a layer, ~+0.14
+    # debug_part="bf16" path: no FP8 dispatch quantization, no double_row; measured cos 0.99999 vs 0.9995 a layer, ~+0.14
     # ms a layer). The drafter (dspark) keeps W8A8: it only changes acceptance, not the target's tokens.
     dbg = "bf16" if (_os.environ.get("DSV41_MOE_W8A16", "0") == "1" and not _IN_DRAFTER[0]) else ""
     out, aff = dsv41_moe_decode_layer_impl(

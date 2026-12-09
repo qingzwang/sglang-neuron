@@ -1,4 +1,4 @@
-"""The PD prefill role on the dsv41cp engine (Hy4's TP4 x CP16 prefill_cp layout; PREFILL_LOG.md "S0 contract").
+"""The PD prefill role on the dsv41cp engine (Hy4's TP4 x CP16 prefill_cp layout; the S0 store contract).
 
 Selected by DSV41_PF_ENGINE=cp (model.py). SGLang owns the KV: the pool's pages are the engine's per-CP-index stores
 (built by configure_kv_cache through eng.build_stores, page 512 = one 32-position block on each CP index), the radix
@@ -26,9 +26,11 @@ import os
 import threading
 import time
 
+from dsv41serve import paths as _paths
+
 import numpy as np
-_PF_TIMERS = os.environ.get("DSV41_PF_TIMERS", "0") == "1"  # floor attribution (12-08): host hint / block-table seconds in the timing line
-_PF_REQ_TIMES = os.environ.get("DSV41_PF_REQ_TIMES", "0") == "1"  # TTFT item (12-09): SGLang per-request stamps at the first call
+_PF_TIMERS = os.environ.get("DSV41_PF_TIMERS", "0") == "1"  # floor attribution: host hint / block-table seconds in the timing line
+_PF_REQ_TIMES = os.environ.get("DSV41_PF_REQ_TIMES", "0") == "1"  # TTFT item: SGLang per-request stamps at the first call
 import torch
 
 logger = logging.getLogger(__name__)
@@ -67,9 +69,9 @@ class PrefillHostCP:
         self._hint = os.environ.get("DSV41_PF_HINT", "1") == "1" and hasattr(self.eng, "prefetch_hint")
         self._hinted = None
         self.rows_from = {}
-        if _PF_TIMERS:  # floor attribution (12-08): the prefill agent's timer-only wrappers (dsv41serve/pf_timers.py)
+        if _PF_TIMERS:  # floor attribution: the timer-only wrappers (dsv41serve/pf_timers.py)
             self._ids_full([], 0)  # decide _takes_ids_full on the REAL prefill_step signature before the wrapper hides it
-            # (hc30 agxC9 12-08 16:31: the wrapper's *a / **k signature made _ids_full drop ids_full -> ValueError, exit)
+            # (the wrapper's *a / **k signature made _ids_full drop ids_full -> ValueError, exit)
             from dsv41serve import pf_timers
 
             if not hasattr(self.eng, "rank"):  # pf_timers picks its ranks by eng.rank
@@ -97,7 +99,7 @@ class PrefillHostCP:
         if os.environ.get("DSV41CP_DEFER_WARM", "1") == "1" and not getattr(self, "_in_deferred_warm", False):
             # HiCache + NIXL: run the warm-up at the first engine call (SGLang's PD start-up warm-up request, on every
             # rank), i.e. after the KV manager created the NIXL LIBFABRIC backend. A full warm-up before the backend
-            # creation plus the ~430 GB pinned host tier (ratio 4) made fi_cq_open fail on one rank (psb17 2/2);
+            # creation plus the ~430 GB pinned host tier (ratio 4) made fi_cq_open fail on one rank (2 of 2 starts);
             # either alone was fine (ratio 4 without warm-up, warm-up without HiCache).
             self._deferred_warm = (lengths,)
             if self.rank == 0:
@@ -182,12 +184,12 @@ class PrefillHostCP:
             logger.error("DSv41 prefill (cp): prefetch_hint failed, hints off: %r", e)
 
     def _replay_log(self, req, rid, ids, prefix, end, is_last, i, n):
-        """Rank 0 (DSV41_PF_REPLAY_DIR, default /mnt/nvme/dsv41/pd/logs/replay): one JSON line per engine call (forward
+        """Rank 0 (DSV41_PF_REPLAY_DIR, required): one JSON line per engine call (forward
         number, position in the batch, rid, prefix_len, n, is_last, P) in calls.jsonl, and each request's prompt ids as
         <rid>.npy at its first call (the last DSV41_PF_REPLAY_KEEP = 64 kept), so a device hang is replayable."""
         if self.rank != 0:
             return
-        d = os.environ.get("DSV41_PF_REPLAY_DIR", "/mnt/nvme/dsv41/pd/logs/replay")
+        d = _paths.env_path("DSV41_PF_REPLAY_DIR")
         if not d:
             return
         try:
@@ -306,11 +308,11 @@ class PrefillHostCP:
                                  "[%d, %d) (prefix %d, loaded %d) %s", rid, start, prefix, prefix, loaded, self.stats)
                 # as non-final calls on the absolute chunk boundaries (SGLang's --chunked-prefill-size, 16384) that a
                 # cold prefill from 0 uses, then the normal call [prefix, end): one call over [start, end) has its own
-                # sub-chunks / buckets, whose KV is not bitwise the chunked one's under FEW_BUCKETS (hc5 09:07: a
+                # sub-chunks / buckets, whose KV is not bitwise the chunked one's under FEW_BUCKETS (seen: a
                 # greedy near-tie flipped)
                 CH = int(os.environ.get("DSV41CP_RECOMPUTE_CHUNK", "16384"))
                 # the non-final calls stop at the last chunk boundary <= prefix and the normal call starts there, as
-                # in a cold prefill, whose final call holds the rows past that boundary (hc6 11:06: recomputing them
+                # in a cold prefill, whose final call holds the rows past that boundary (recomputing them
                 # in a non-final call left a different KV under FEW_BUCKETS)
                 stop = max(start, prefix // CH * CH)
                 s0 = start
@@ -342,7 +344,7 @@ class PrefillHostCP:
             first[i] = self._final_done(c, out, tok, dt, t0, finish_failed)
         return first
 
-    # -- batched finals (12-06 design: plain pairing inside the forward SGLang formed; no queue, no waiting) --------
+    # -- batched finals (design: plain pairing inside the forward SGLang formed; no queue, no waiting) --------
     def _plan_pairs(self, batch, host_load_failed, unserved_reasons):
         """{head index: partner index} for this forward. Candidates: unfinished, served, final-call requests (end >= P)
         that are not a recompute-after-load-failure; walking SGLang's batch order (its spf priority), a candidate takes
@@ -416,7 +418,7 @@ class PrefillHostCP:
                         "forward_entry_time", "last_forward_entry_time")
 
     def _req_times(self, req, rid) -> None:
-        """DSV41_PF_REQ_TIMES=1 (TTFT item 12-09): one line per request at its first engine call (rank 0) with SGLang's own
+        """DSV41_PF_REQ_TIMES=1: one line per request at its first engine call (rank 0) with SGLang's own
         per-request perf_counter stamps (ReqTimeStats; CLOCK_MONOTONIC, comparable across the tokenizer / scheduler
         processes) converted to wall seconds, so tools/req_split.py can join them with the balancer trace."""
         import json
@@ -444,7 +446,7 @@ class PrefillHostCP:
         return int(_sample(lg, sampling_of(req)))
 
     def _p0_dump(self, P: int, bt) -> None:
-        """DSV41CP_P0_DUMP=<dir> (diagnostic, the prefill agent's FP8-KV P0 check): on every rank, after the final call of
+        """DSV41CP_P0_DUMP=<dir> (diagnostic, the FP8-KV P0 check): on every rank, after the final call of
         each of the first DSV41CP_P0_DUMP_N (2) requests with P >= DSV41CP_P0_DUMP_MINP (200000), save this rank's store
         rows of the request's pages (dsv41cp.p0hook.dump_stores; host-only, before the pages can be reused). The
         decision depends only on P, so every rank dumps the same requests."""
@@ -484,7 +486,7 @@ class PrefillHostCP:
         if self.rank == 0:
             logger.info("DSv41 prefill (cp): %s P %d prefix %d rows_from %d first %d last call %.2fs %s", rid, P,
                         prefix, R, tok, dt, self.stats)
-            # the per-final timing (12-06): S = prefix_len, n = new tokens, host_hit = tokens loaded from the host
+            # the per-final timing: S = prefix_len, n = new tokens, host_hit = tokens loaded from the host
             # tier, the engine's timing (chunks, s = call start -> this request's logits; batched calls add batched /
             # batch_index / call_s / partner), pre = this request's host wall from its turn in extend() to the final
             # engine call, post = from the engine's return to here (token broadcast, hand-off registration)

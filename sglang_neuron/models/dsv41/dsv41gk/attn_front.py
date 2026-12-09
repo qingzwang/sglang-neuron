@@ -124,13 +124,13 @@ def _scatter_rows(cache: nl.NkiTensor, rows_sb: nl.NkiTensor, slots_hbm: nl.NkiT
 
 _IDXK_FP8 = "idx" in __import__("os").environ.get("DSV41_KV_FP8", "")
 _IDXK_CONST = __import__("os").environ.get("DSV41_KV_FP8_IDX_CONST", "")
-# the FP8 idx writer's indirect code scatter: DSV41_IDXW_DGE=hw puts its descriptors on the hardware DGE (12-08 profile:
+# the FP8 idx writer's indirect code scatter: DSV41_IDXW_DGE=hw puts its descriptors on the hardware DGE (profile:
 # the default software DGE on GpSimd cost +0.57 ms a step at the pair layout's 2-byte d stride)
-_IDXW_HW = __import__("os").environ.get("DSV41_IDXW_DGE", "hw") == "hw"  # default hw (12-08: +0.57 -> +0.1 ms a step)
+_IDXW_HW = __import__("os").environ.get("DSV41_IDXW_DGE", "hw") == "hw"  # default hw (+0.57 -> +0.1 ms a step)
 
 
 def _scatter_idx_fp8(cache: nl.NkiTensor, rows_sb: nl.NkiTensor, offs_hbm: nl.NkiTensor):
-    """DSV41_KV_FP8=idx (contract v1 idx record, docs/KV_FP8_DESIGN.md 6.1): the 8 rows' index keys [8, 128] bf16 (the
+    """DSV41_KV_FP8=idx (contract v1 idx record): the 8 rows' index keys [8, 128] bf16 (the
     MXFP4 fake-quant) -> e4m3 codes against a per-row pow2 scale S = 2^ceil(log2(rowmax / 224)) (zero rows: rowmax 1,
     as tests/kvfp8_ref.py), written into the pre-transposed record cache uint8 [NB, 132 KB]: codes at byte
     offs[t, 0] + d KB, the fp32 scale at fp32 element offs[t, 1]. Exact (codes x S == the key). OOB offsets skip."""
@@ -174,7 +174,7 @@ def _scatter_idx_fp8(cache: nl.NkiTensor, rows_sb: nl.NkiTensor, offs_hbm: nl.Nk
     off = _sb((ROWS, 2), nl.int32)
     nisa.dma_copy(dst=off, src=offs_hbm, **_DMA)
     # bit reinterpretation, NOT a tensor_copy: the engines convert int32 through fp32, and the record byte offsets pass
-    # 2^24 beyond ~127K keys (1M: up to 1.4e8), so the copy rounded odd offsets (12-08: the newest ratio-2 key's codes
+    # 2^24 beyond ~127K keys (1M: up to 1.4e8), so the copy rounded odd offsets (the newest ratio-2 key's codes
     # landed on its pair neighbour at 1M; 16K was exact)
     offu = off.view(nl.uint32)
     flat8 = cache.view(nl.float8_e4m3).reshape((NB * REC, 1))

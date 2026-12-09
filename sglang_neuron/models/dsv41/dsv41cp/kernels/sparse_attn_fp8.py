@@ -1,4 +1,4 @@
-"""DSv4.1 sparse MQA prefill attention reading the compressed KV as FP8 RECORDS (12-08; contract v1 comp record).
+"""DSv4.1 sparse MQA prefill attention reading the compressed KV as FP8 RECORDS (contract v1 comp record).
 
 A copy of dsv41pf/kernels/sparse_attn.py's _body (same math, schedule, LNC2 split, epilogue; helpers imported from it)
 with ONE change: the compressed source is the comp record tensor crec [C, 288] bf16-typed (576 B a row: 512 e4m3fn code

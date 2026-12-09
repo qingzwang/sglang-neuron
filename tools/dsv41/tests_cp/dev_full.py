@@ -50,7 +50,7 @@ try:
             D.barrier()
             if D.rank == 0:
                 lg, rl = out["logits"].float(), ref["logits"].float()
-                _l, _r = lg.reshape(-1).double(), rl.reshape(-1).double()  # 12-08 gate addendum: near-one-hot-robust metrics
+                _l, _r = lg.reshape(-1).double(), rl.reshape(-1).double()  # gate addendum: near-one-hot-robust metrics
                 _t5 = len(set(_l.topk(5).indices.tolist()) & set(_r.topk(5).indices.tolist()))
                 _pr, _lpr, _lpb = torch.softmax(_r, 0), torch.log_softmax(_r, 0), torch.log_softmax(_l, 0)
                 _kl = float((_pr * (_lpr - _lpb)).sum())
@@ -60,7 +60,7 @@ try:
                       f"top100_cos {_c100:.6f}", flush=True)
                 cos = torch.nn.functional.cosine_similarity(lg.double(), rl.double(), 0)
                 cr = eng.small_regions(f"{nm}{it}")["carry_r2"].cpu()
-                if nm in os.environ.get("DEVFULL_WDUMP", "").split(","):  # 12-08: rank 0 window rows for the L0-19 entry analysis
+                if nm in os.environ.get("DEVFULL_WDUMP", "").split(","):  # rank 0 window rows for the L0-19 entry analysis
                     try:
                         _sm = eng.small_regions(f"{nm}{it}")
                         _d = {"P": P, "logits": lg.cpu(), **{k: _sm[k].float().cpu() for k in ("win_head", "win_tail", "dspark_win") if k in _sm}}

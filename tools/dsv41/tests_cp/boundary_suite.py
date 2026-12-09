@@ -137,7 +137,7 @@ try:
         if eng.rank != 0:
             return None
         SAVE_LAST[0] = (a, b)  # BS_SAVE: this cell's (reference path, test path) outputs
-        if ACC:  # BS_ACC=1 (A1 accuracy criterion, user 12-08: no bitwise): first token equal, logits / small-region cosine
+        if ACC:  # BS_ACC=1 (A1 accuracy criterion, user no bitwise): first token equal, logits / small-region cosine
             t5 = (len(set(a[1].reshape(-1).topk(5).indices.tolist()) & set(b[1].reshape(-1).topk(5).indices.tolist()))
                   if a[1] is not None else -1)
             if a[0] != b[0]:

@@ -1,4 +1,4 @@
-"""FP8 KV P1 gate (12-07, contract v1): run the same prefills with DSV41CP_KV8=0 and =win (two launches, same seed) and
+"""FP8 KV P1 gate (contract v1): run the same prefills with DSV41CP_KV8=0 and =win (two launches, same seed) and
 save, per rank, every final's outputs (first token, logits, win_tail, dspark_win, carry_r2, main_hidden) and the
 request's store rows (win stores DECODED); then tests_cp/kv8_cmp.py --compare A B: all bitwise equal, counter 0.
   torchrun --nproc-per-node 64 tests_cp/kv8_cmp.py   (env KV8_OUT=runs/kv8_<mode>  KV8_LENS=...)"""

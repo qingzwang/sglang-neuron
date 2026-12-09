@@ -1,6 +1,6 @@
 """PrefillEngine: DeepSeek-V4.1-Flash prefill on one trn2.48xlarge (64 ranks) or, for checks, world 1 on the host.
 
-prefill(ids) -> the DESIGN.md section 7 handoff (host torch tensors, on rank 0):
+prefill(ids) -> the handoff (host torch tensors, on rank 0):
   win [40, 136, 512] bf16, comp_r2 [3, P//2, 512], comp_r1 [P, 512], idxk_r2 [3, P//2, 128], idxk_r1 [P, 128],
   carry_r2 [3, 1, 1024] fp32, dspark_win [3, 136, 512], main_hidden [3, 5120] fp32, first_token int (+ logits).
   prefill(ids, session=key, rows_from=N): comp_r1 / idxk_r1 hold positions [N, P) only, comp_r2 / idxk_r2 groups
@@ -20,6 +20,7 @@ import torch
 from dsv41pf import layer as LY
 from dsv41pf import layout as LO
 from dsv41pf import ops
+from dsv41pf import paths as _paths
 from dsv41pf import programs as PG
 from dsv41pf.host import BUCKETS, TAIL, Head, HostTables, load_cfg, plan_chunks
 from dsv41pf.weights import E_LOCAL, Ckpt, layer_weights, mtp_weights
@@ -60,7 +61,7 @@ class PrefillEngine:
         self.maxp = maxp
         # decoder tail rows: 128 = decoder SWA bounded replay (upstream SGLang); >= 2688 makes the handoff exact
         # (the dependency cone of positions P-128.. through L20..39 windows starts after the tail's window floor)
-        self.tail_len = int(os.environ.get("DSV41PF_TAIL", "2688"))  # exact handoff by default (lead)
+        self.tail_len = int(os.environ.get("DSV41PF_TAIL", "2688"))  # exact handoff by default
         assert self.tail_len % 64 == 0 and self.tail_len >= 128
         self.tail_buckets = tail_buckets or sorted({16384 << i for i in range(6) if (16384 << i) < maxp} | {maxp})
         self.tables = HostTables(self.ck, self.cfg)
@@ -118,7 +119,7 @@ class PrefillEngine:
 
     def _ep16_moe(self, L):
         """EP16 x TP4 routed experts of this rank from its chip's 4 EP64 weight-cache files (ranks 4c..4c+3)."""
-        root = os.environ.get("DSV41PF_WCACHE", "/mnt/nvme/dsv41/prefill/wcache")
+        root = _paths.env_path("DSV41PF_WCACHE")
         c, t = self.rank // self.tp, self.rank % self.tp
         I = 2304
         iq = I // self.tp
@@ -147,7 +148,7 @@ class PrefillEngine:
     def _cached(self, name, build):
         """Per-rank prepared host weights, cached on local NVMe (DSV41PF_WCACHE; the FP4 -> row-FP8 and FP8 -> bf16
         conversions run once)."""
-        root = os.environ.get("DSV41PF_WCACHE", "/mnt/nvme/dsv41/prefill/wcache")
+        root = _paths.env_path("DSV41PF_WCACHE")
         fn = os.path.join(root, f"tp{self.tp}", f"r{self.rank:02d}", name + ".pt")
         if os.path.exists(fn):
             return torch.load(fn, mmap=True)
@@ -483,7 +484,7 @@ class PrefillEngine:
                 if self.rank == 0:
                     torch.save({"iq": dump[0].cpu(), "w": dump[1].cpu(), "bound": dump[2].cpu(), "sel": dump[3].cpu(),
                                 "ts": dump[4].cpu(), "keys": idxk1.cpu(), "P": P},
-                               os.environ.get("DSV41PF_TAIL_DUMP", "/mnt/nvme/dsv41/prefill/runs/tail_dump.pt"))
+                               _paths.env_path("DSV41PF_TAIL_DUMP"))
             if PG.DEBUG or PG.DET_DUMP:
                 wins, d = wins[:len(Ws)], wins[len(Ws):]
                 self._hid_tail += d
@@ -589,7 +590,7 @@ def _maybe_sync(eng, out):
 
 
 def _make_comm(dist, world):
-    if os.environ.get("DSV41PF_NKI_COLL", "0") == "1":  # NKI_HOOK: NKI collectives (kernels/coll_comm.py; collectives agent)
+    if os.environ.get("DSV41PF_NKI_COLL", "0") == "1":  # NKI_HOOK: NKI collectives (kernels/coll_comm.py)
         from dsv41pf.kernels.coll_comm import NkiComm
         return NkiComm(dist.tp_pg, dist.cp_pg, dist.world_pg, world=world)
     return LY.Comm(dist.tp_pg, dist.cp_pg, dist.world_pg)

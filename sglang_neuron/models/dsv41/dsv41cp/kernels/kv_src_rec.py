@@ -1,7 +1,7 @@
-"""FP8 KV records emitted AT the quantization point (12-08, user direction: no re-derivation of codes from bf16 rows).
+"""FP8 KV records emitted AT the quantization point (no re-derivation of codes from bf16 rows).
 
 kv_src_rec_kernel = dsv41pf/kernels/kv_src.kv_src_kernel with the two fake-quant outputs replaced by their records
-(contract v1 / v1.1, docs/KV_FP8_DESIGN.md 6.1 / 6.3):
+(contract v1 / v1.1):
 * comp [G, 288] bf16-typed: 512 e4m3fn code bytes (the e2m1 grid value of the quantizer, sign of x) + 32 bf16 per-16
   scales (the quantizer's own s). The code byte is accumulated in the quantizer's own grid-step loop (code deltas
   0x30, 8, 4, 4, 4, 4, 4), so it is exact by construction (no compare / decode check).

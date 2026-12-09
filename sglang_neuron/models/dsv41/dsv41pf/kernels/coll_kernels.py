@@ -1,11 +1,11 @@
-"""In-kernel (NKI) collectives of the dsv41pf per-chunk path (DSV41PF_NKI_COLL; owner: collectives agent).
+"""In-kernel (NKI) collectives of the dsv41pf per-chunk path (DSV41PF_NKI_COLL).
 
 Every kernel runs on an LNC2 logical core (wrap_nki(...)[2]) and moves 2D HBM tensors along dim 0 (the only
 collective dim nki.collectives supports on HBM). Replica groups are static kernel arguments given as the FULL
 partition (`cells`, a tuple of rank tuples, global torch.distributed ranks): the NEFF is rank-independent, so the
 engine's compile-once-on-ranks-0..3 scheme keeps working.
 
-LNC2 rules (PREFILL_LOG "LNC2 cross-core race"):
+LNC2 rules:
   - entry: sync_inputs() on every XLA-produced input before the collective reads it (the other core may still be
     writing its half);
   - exit: core_barrier on every output (the collective's completion is per core; LNC2 consumers split rows);

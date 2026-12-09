@@ -146,7 +146,7 @@ def enc_l20(W, cfg, comm, h, pre, st, stores):
             st["kv8_bad"][2, 20:21].add_(fs[0, 1:2])
             st["kv8_bad"][3, 20:21].add_(fs[0, 0:1])
         return crec[:1]
-    if A.L.KV8.REC_ON:  # 12-08 Build 1: records of the bf16 build's exact quantizer outputs (kernels/kv_src_rec)
+    if A.L.KV8.REC_ON:  # Build 1: records of the bf16 build's exact quantizer outputs (kernels/kv_src_rec)
         # the producer graph is kept exactly the bf16 build's (quantizers -> TP gather): a changed consumer changed
         # L20's fused numerics (rec_c4 / rec_c5: 57 CMP1 / 16 IDX1 elements); the encoder then runs on the CP rows
         ck, ik = fp4_e4m3_fq(ck_pre, 16), fp4_fq(ik_pre)

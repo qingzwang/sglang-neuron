@@ -2,7 +2,7 @@
 """Where everything of a TP x CP prefill step lives: ranks, tokens, KV rows, and the decode's pull of them.
 
 dsv41cp: Hy4's prefill_cp/layout.py verbatim (sglang_neuron/models/hy4/prefill_cp/layout.py), plus the DSv4.1 stores
-at the end of the file (PREFILL_LOG.md "S0 contract").
+at the end of the file.
 
 RANKS. The 64 ranks of a node are ``rank = cp * TP + t`` (tensor-inner): a TP group is the 4 consecutive ranks of one
 chip, ``[4 c, 4 c + 4)``; a CP group is the 16 ranks that share ``t``, ``[t, t + 4, ..., t + 60]``. Both are ascending,

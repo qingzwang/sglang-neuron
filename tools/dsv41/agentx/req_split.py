@@ -1,5 +1,5 @@
 """req_split.py <prefill log> <balancer trace jsonl> [--first-call-only]: per-request ms split of the time from the
-balancer's receive to the first streamed chunk (TTFT item 12-09; needs DSV41_PF_REQ_TIMES=1 on the prefill).
+balancer's receive to the first streamed chunk (needs DSV41_PF_REQ_TIMES=1 on the prefill).
 Inputs: prefill rank-0 lines "DSv41 prefill (cp) req_times: <rid> {json}" (SGLang ReqTimeStats wall seconds + call_w =
 the first engine call), "DSv41 prefill (cp) timing: <rid> P .. call <s> .." (the final call), and the balancer trace
 (logs/bal_<tag>.trace.jsonl on the decode node: room, recv_ns, p_sent_ms, first_chunk_ms; joined on the bootstrap

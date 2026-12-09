@@ -8,7 +8,7 @@ blocks of [R, P), the tile containing P whole), the prior bytes elsewhere in kv_
 untouched; the window rings (win_cache L0..19 from win_head, L20..39 from win_tail, dwin_cache from dspark_win) = the last
 min(P, 128) positions; no WIN_L region in the plan; kv_fmt / meta field; a one-sided
 switch is refused. Also stage_check (layout vs items). Prints P3_STAGE PASS / FAIL.
-12-08 (E1 preparation): (1) the frame-published layout: the decode frame carries kv_stage_layout (JSON round trip) and
+Also: (1) the frame-published layout: the decode frame carries kv_stage_layout (JSON round trip) and
 the prefill addresses kv_stage from it with dsv41gk.kvstage NOT importable (the prefill node of a frozen-GK bundle);
 a layout with wrong item bytes, overlapping regions or regions past kv_stage_bytes is refused. (2) P3_WINL=1 (env of
 this test) = DSV41_XFER_WINHEAD=0: comp / idx records staged as above, the window ring L0..19 from the bf16 WIN_L

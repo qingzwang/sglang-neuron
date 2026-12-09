@@ -1,5 +1,5 @@
-"""FP8 KV records of the prefill stores (FROZEN CONTRACT v1, docs/KV_FP8_DESIGN.md 6.1), pure integer bit ops (no fp8
-dtype on the device; exact by construction). Golden codec: /mnt/nvme/dsv41/tests/kvfp8_ref.py.
+"""FP8 KV records of the prefill stores (FROZEN CONTRACT v1), pure integer bit ops (no fp8
+dtype on the device; exact by construction). Golden codec: tools/dsv41/tests/kvfp8_ref.py.
 
 win (WIN_L): 528 B a row = 512 e4m3fn code bytes (x / 2^e, the reference's MXFP8 codes) + 16 ue8m0 bytes (e + 127),
   e = ceil(log2(max(amax, 1e-4) / 448)) per 32 dims (dsv41pf.quant.act_quant_fq's rule). The input is the act_quant_fq
@@ -143,7 +143,7 @@ def final_check(eng, out: dict, s):
     log any increase loudly; out['kv8_bad'] = this rank's cumulative count. Returns s (the timing value)."""
     c = getattr(eng, "_kv8_bad", None)
     eng._kv8_calls = getattr(eng, "_kv8_calls", 0) + 1
-    if c is not None and CHECK_EVERY > 1 and eng._kv8_calls % CHECK_EVERY:  # 12-08: no per-call D2H sync (counters stay on device)
+    if c is not None and CHECK_EVERY > 1 and eng._kv8_calls % CHECK_EVERY:  # no per-call D2H sync (counters stay on device)
         out["kv8_bad"] = getattr(eng, "_kv8_seen", 0)
         return s
     if c is not None:
@@ -378,7 +378,7 @@ def idx_args(idx: tuple, keys: torch.Tensor, kb: int, st: dict, Li: int) -> tupl
     page tiles (tile = slot // kb, column j = slot % kb), 2-D indices (all < 2^24)."""
     if not CI_ON:
         return idx, keys
-    # tile-granular (12-07 16:00): every encoder sub-chunk / batched segment starts at a 512 multiple and the CP rows of a
+    # tile-granular: every encoder sub-chunk / batched segment starts at a 512 multiple and the CP rows of a
     # rank are its blocks in order, so the keys fill whole page tiles (slots page * kb + 0 .. kb-1 in order; KEEP_PREFIX
     # redirects whole pages to page 0); one row write a tile
     slots = idx[0].to(torch.int64)
@@ -426,7 +426,7 @@ from dsv41cp import layout as _layout  # noqa: E402
 _layout.KV8 = __import__("sys").modules[__name__]
 
 
-# ---- fast codec (12-07 16:00): the hardware fp8 cast for the codes (UNSAFE_FP8FNCAST: e4m3fn == trn2 e4m3 below 240;
+# ---- fast codec: the hardware fp8 cast for the codes (UNSAFE_FP8FNCAST: e4m3fn == trn2 e4m3 below 240;
 # comp codes <= 6, idx codes <= 224), integer ops only on the small per-block scale words; IDX written as whole tiles ----
 F8 = torch.float8_e4m3fn
 
@@ -475,7 +475,7 @@ def idx_tile_rows_f(x, kb: int):
     n = x.shape[0]
     T = n // kb
     xb = _bits16(x)
-    # writer rule (12-07, coordinator / decode agent): the constant scale S = 2^-5 for every row that is exact under it,
+    # writer rule (agreed with the decode's converter): the constant scale S = 2^-5 for every row that is exact under it,
     # else the row's own v1.1 scale 2^ceil(log2(rowmax / 224)); still a valid v1.1 record (scale in the row's fp32 field)
     xs = x.float() * 32.0
     cs = xs.to(F8)
@@ -505,9 +505,9 @@ def idx_untile_f(tiles, kb: int):
     return (v * _pow2(k)[:, :, None, :]).to(torch.bfloat16).transpose(2, 3).reshape(T * kb, 128)
 
 
-# ---- v3 (12-07 19:00, coordinator: stop decoding in XLA): stores as 2-byte-TYPED records (bf16 dtype, same bytes);
+# ---- v3 (no decoding in XLA): stores as 2-byte-TYPED records (bf16 dtype, same bytes);
 # WRITERS = the device-verified integer codec (comp_encode; idx via _f8_bytes) emitting 16-bit words; READERS = the decode
-# agent's NKI converter (dsv41cp/kernels/kv_convert.py, device-proven 5/5) on the selected local rows ----------------
+# GK's NKI converter (dsv41cp/kernels/kv_convert.py, device-proven 5/5) on the selected local rows ----------------
 def _words(b):
     """int32 bytes [..., 2 m] -> bf16-typed [..., m] (little-endian 16-bit words)."""
     return _bf16(b[..., 0::2] | (b[..., 1::2] << 8))
@@ -547,7 +547,7 @@ def idx_rows_host(store_rows, kb: int):
     return idx_untile(t, kb)
 
 
-# ---- 12-08 Build 1: records emitted AT the quantization point (dsv41cp/kernels/kv_src_rec.py) ----------------------
+# ---- Build 1: records emitted AT the quantization point (dsv41cp/kernels/kv_src_rec.py) ----------------------
 REC_ON = CI_ON and _os.environ.get("DSV41CP_KV8_REC", "1") == "1"
 READ8 = CI_ON and _os.environ.get("DSV41CP_KV8_READ8", "1") == "1"  # FP8 readers: records over the CP gathers
 NATIVE = REC_ON and _os.environ.get("DSV41CP_KV8_NATIVE", "0") == "1"  # quantize + emit in NKI, records over the TP gathers
@@ -568,7 +568,7 @@ def kv_src_write(kern, W, x, st, comm, stores, g: int, Li: int, kb: int):
         cmp2.index_put_((st["cmp2_slots"],), comp_put(ck_cp.index_select(0, st["cmp2_mine"]), st, Li))
         idx2.index_put_(*idx_args((st["idx2_slots"],), ik_cp, kb, st, Li))
         return carry
-    if NATIVE and kern.extras.get("kv_src") is None:  # FP8-native (12-08: accuracy, not bitwise, is the gate)
+    if NATIVE and kern.extras.get("kv_src") is None:  # FP8-native (accuracy, not bitwise, is the gate)
         from dsv41pf import ops as _ops
         from dsv41pf.quant import rb as _rb
         lat, ckv, csc = _ops.compress2(x, W["cmp_wkv"], W["cmp_wgate"], W["cmp_norm"])

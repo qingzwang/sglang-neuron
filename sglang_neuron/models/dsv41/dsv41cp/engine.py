@@ -1,6 +1,6 @@
-"""dsv41cp engine: DSv4.1-Flash prefill on Hy4's TP4 x CP16 prefill_cp layout (PREFILL_LOG.md "S0 contract").
+"""dsv41cp engine: DSv4.1-Flash prefill on Hy4's TP4 x CP16 prefill_cp layout.
 
-The SGLang PD prefill runtime (the integration agent) owns the pool, the radix prefix and the scheduling; it calls,
+The SGLang PD prefill runtime (dsv41serve) owns the pool, the radix prefix and the scheduling; it calls,
 on every rank in the same order, once per request per forward:
 
     out = eng.prefill_step(ids_chunk, positions, block_table, prefix_len, is_last, key=rid, sampling=None)
@@ -25,7 +25,7 @@ import copy
 import os
 import time
 
-HEAD_DEV = os.environ.get("DSV41PF_HEAD_DEV", "1") == "1"  # 12-06: the LM head on device (cp_split6: on)
+HEAD_DEV = os.environ.get("DSV41PF_HEAD_DEV", "1") == "1"  # the LM head on device (cp_split6: on)
 
 
 def _head_dev(comm, w, n, x):
@@ -37,16 +37,16 @@ def _head_dev(comm, w, n, x):
 
 
 ONE_BUCKET = os.environ.get("DSV41CP_ONE_BUCKET", "1") == "1"
-# 12-07 #1 (coordinator (2)): the call-start host rows (embed, Engram hashes + the two Engram row lookups, 25-30 ms of
+# The call-start host rows (embed, Engram hashes + the two Engram row lookups, 25-30 ms of
 # host before the first launch) prepared AHEAD: prefetch_hint(key, ids, S, P, is_last) queues a request (the host layer
 # calls it at arrival); the queue is worked off single-threaded inside the CURRENT call, after its last launch, while the
 # device runs (host-only CPU tensors, no host->device copy there, which would wait for the device queue). The call of a
 # hinted request takes the rows from the cache; same functions on the same positions -> same bytes.
 EG_PREFETCH = os.environ.get("DSV41CP_EG_PREFETCH", "1") == "1"
-# 12-08 fusion experiment: encoder groups whose context gather runs INSIDE their grpS program ("1" = group 1, "0,1,2")
+# fusion experiment: encoder groups whose context gather runs INSIDE their grpS program ("1" = group 1, "0,1,2")
 FUSE_GG = {int(g) for g in os.environ.get("DSV41CP_FUSE_GG", "").split(",") if g.strip()}
-# (ONE_BUCKET above) cp_split5 default (12-05 lead): bitwise call-plan invariance
-# A1 (12-08): DSV41CP_SMALL_FINAL=1 -> the final sub-chunk [T0, P) runs the smallest bucket in SMALL_BUCKETS holding its
+# (ONE_BUCKET above) cp_split5 default: bitwise call-plan invariance
+# A1: DSV41CP_SMALL_FINAL=1 -> the final sub-chunk [T0, P) runs the smallest bucket in SMALL_BUCKETS holding its
 # P - T0 rows and the tail step's rows (final_need; else today's); chunk calls / earlier sub-chunks unchanged. Not bitwise vs the 16384 build (accuracy gate).
 SMALL_FINAL = os.environ.get("DSV41CP_SMALL_FINAL", "0") == "1" or (os.environ.get("DSV41CP_ENC2", "1") == "1" and os.environ.get("DSV41CP_ENC2_SMALL", "1") == "1")  # ENC2 implies A1 (DSV41CP_ENC2_SMALL=0: not)
 # 2048 is blocked by the NATIVE record kernels (rec_quant half % kb at R = 32 rows a rank): smallest bucket 4096 then
@@ -133,7 +133,7 @@ class PrefillEngineCP:
         if self.D is not None:
             kern.extras.update(A.make_cp_gathers(2))
             from dsv41cp import kv8 as _K8
-            if _K8.REC_ON:  # 12-08 Build 1: the kv-source kernel emits the CMP2 / IDX2 records itself
+            if _K8.REC_ON:  # Build 1: the kv-source kernel emits the CMP2 / IDX2 records itself
                 from dsv41cp.kernels.kv_src_rec import kv_src_rec_kernel
                 from dsv41pf.kernels import _wrap as _kw
                 from dsv41pf.kernels import LNC as _LNC
@@ -146,7 +146,7 @@ class PrefillEngineCP:
                 if getattr(self, "rank", 0) == 0:
                     print(f"KV8_REC on: native={_K8.NATIVE} (native: rec_quant_kernel quantize + emit, records over the TP "
                           "gathers; else rec_enc_y_kernel on the gathered bf16 rows)", flush=True)
-            if os.environ.get("DSV41CP_TAIL_RT", "1") == "1":  # runtime-bounded tail key scans (perf agent)
+            if os.environ.get("DSV41CP_TAIL_RT", "1") == "1":  # runtime-bounded tail key scans
                 from dsv41cp.kernels.tail_index_cp import make_tail_index_rt
                 kern.extras.update(make_tail_index_rt())
         self.base = PrefillEngine("dev" if self.D is not None else "cpu1", n_layers=self.nL, dist=self.D, kern=kern,
@@ -170,7 +170,7 @@ class PrefillEngineCP:
             ctx_into, key_into = make_into(2)
             kern.extras["ctx_into"], kern.extras["key_into"] = ctx_into, key_into
             from dsv41cp import kv8 as _K8r
-            if _K8r.READ8:  # 12-08 FP8 readers: record context buffers, fp8 keys, the record attention, folded weights
+            if _K8r.READ8:  # FP8 readers: record context buffers, fp8 keys, the record attention, folded weights
                 from dsv41cp.kernels.idx_read8 import fold_w, make_idx_reader
                 from dsv41cp.kernels.sparse_attn_fp8 import attention_rec_fn
                 self.cbuf.update({"comp2": z(g2, 288), "comp1": z(g1, 288), "tiles2": z(g2 // L.GROUPS, 66 * L.GROUPS),
@@ -430,7 +430,7 @@ class PrefillEngineCP:
                                    PR.enc_kvsrc(W_, a_, self.cfg, self.comm, self.kern, self.t, h_, pre_,
                                                 dict(st_, **ints), stores_of(svals), emb=e_ if a_ == 14 else None),
                                    b.W[a_], h, pre, emb[1], std, *sv)
-                    if gi in FUSE_GG and self.cbuf is not None and "tiles2" not in self.cbuf:  # 12-08 fusion test
+                    if gi in FUSE_GG and self.cbuf is not None and "tiles2" not in self.cbuf:  # fusion test
                         cb = self.cbuf
 
                         def fused(Ws_, h_, pre_, e_, st_, c2, k2, *svals, a_=a_, gi=gi, ints=ints):
@@ -556,7 +556,7 @@ class PrefillEngineCP:
                          f"{'the encoder sub-chunks' if mode == 'enc' else 'prefill_step / batched finals'}")
             return
         meet, how = PF.rank_meeting(g)
-        # 12-08 e2_full: the platform's meeting key is the NEFF cache key, and our programs are 4 NEFFs a program (the TP
+        # The platform's meeting key is the NEFF cache key, and our programs are 4 NEFFs a program (the TP
         # coordinate is a Python int: engine.t) -> keys differ across TP ranks by construction and the stock fence
         # raises "out of step" at the first switch. Same drain + meeting, keyed by the switch's sequence number
         # (every rank must switch the same number of times). The stock key needs one NEFF for all 64 ranks (t as a tensor).

@@ -46,16 +46,26 @@ reference activations and compile caches are built on each node.
   - decode: the `hy4gk` package (its vendored `nkilib`: MoE, MTP tail, mHC / residual helpers) as `HY4GK_SRC`, and
     the patched kaena tree (`nkilib.models.glm53_trn2...indexer_topk_*`) as `KAENA`;
   - prefill: `hy4pf` (`hy4pf.glm_kernels.tp_pieces_gather`) as `HY4PF_SRC`; `nkilib` from the venv.
-- The checkpoint at `MODEL_DIR` (the engines' host code also names `/mnt/nvme/models/DeepSeek-V4.1-Flash` directly).
-- The data root `/mnt/nvme/dsv41` on both nodes (the engines read these paths as written):
-  - `hf/inference/` and `hf/chat_template.jinja`: the checkpoint repository's `inference/` directory (its
-    `config.json`, `model.py`, `engram.py`) and chat template (the prefill role reads the template from
-    `$PF_ROOT/hf/`, the decode from `$DEC_ROOT/hf/`);
-  - `ref/kernel.py`: copy `tools/dsv41/ref/kernel.py` there;
-  - decode: `store/` (`attn`, `attn_fp8`, `moe`, `dspark`): `pd/build_stores.sh`, ~10 min, ~550 GB;
-  - prefill: the Engram token map (`pd/build_token_map.sh`, ~1 min, tokenizer-derived: 129280 entries, compressed
-    vocabulary 99092) and the engine's weight cache directory (`DSV41PF_WCACHE`, built from the checkpoint at the
-    first start).
+- Node-local data, each named by a variable of `pd.env` (the engines have no built-in paths: every location is read
+  from the environment through each package's `paths.py`, and an unset variable raises an error that names it):
+  - `MODEL_DIR`: the checkpoint (the engines also accept `DSV41_MODEL`; the scripts export both);
+  - `DSV41_HF_INFERENCE`: the checkpoint repository's `inference/` directory (its `config.json`, `model.py`,
+    `engram.py`); the chat template `hf/chat_template.jinja` of the same repository under each role's run directory
+    (`$PF_ROOT/hf/`, `$DEC_ROOT/hf/`);
+  - `DSV41_REF`: a directory holding `kernel.py` (`tools/dsv41/ref` itself, or a copy);
+  - `DSV41_STORE`: the decode's weight stores (`attn`, `attn_fp8`, `moe`, `dspark`): `pd/build_stores.sh`, ~10 min,
+    ~550 GB. Both roles read the variable (the prefill needs it set, not the stores);
+  - prefill: `DSV41CP_ENGRAM_TOKEN_MAP`, the Engram token map (`pd/build_token_map.sh`, ~1 min, tokenizer-derived:
+    129280 entries, compressed vocabulary 99092; when the variable is unset the engine reads
+    `$DSV41_STORE/engram_token_map.npy`), and `DSV41PF_WCACHE`, the engine's weight cache directory (built from the
+    checkpoint at the first start).
+- Importing the engines needs these variables (the values are read at import; the paths need not exist then). Without
+  `MODEL_DIR` / `DSV41_MODEL`, `DSV41_STORE`, `DSV41_HF_INFERENCE` these modules raise at import, and everything that
+  imports them: `dsv41gk.{host, engram_dev, loaders, store_attn, store_moe}`, `dsv41cp._gk.{host, engram_dev}`,
+  `dsv41cp.mlp`, `dsv41pf.{weights, host}`, `dsv41serve.shim`. `source tools/dsv41/pd/node_env.sh <role>` sets them
+  from `pd.env`; the CPU unit tests under `tests/` need none. Read when used, not at import: `DSV41_REF`,
+  `DSV41PF_CACHE`, `DSV41PF_WCACHE`, `DSV41_PF_HANG_DIR`, `DSV41_PF_REPLAY_DIR` (`serve_pd.sh` sets the last three
+  and the caches), `DSV41PF_TAIL_DUMP` (a debug dump, only with `DSV41PF_TAIL_CHECK`).
 - For the tests: the eval data (`EVALDATA`), the AgentX harness with its pinned InferenceX client (`AGENTX_BENCH`), a
   long test text at `/mnt/nvme/dsv41/prefill/ref/long.txt` and the gate prompts' reference outputs
   (`tests_cp/dev_full.py --ref-dir`; weight-derived, node-local).
@@ -169,7 +179,7 @@ One node (prefill engine cp_split11, release configuration, 1M context; cp_split
 | HBM | ~21.5 GiB a physical core (total; tensors peak ~21.9-22.0), cp_split10's level |
 | first start into an empty compile cache (the 16-prompt run's 32 programs) | ~862 s compile + first run, against ~610 s loading from a warm cache |
 
-PD pair. cp_split11's PD acceptance run (evals + AgentX agxH16) had not been made when this was written; it is
+PD pair. cp_split11's PD acceptance run (evals + AgentX) had not been made when this was written; it is
 bitwise to cp_split10 on the 16 gate prompts, so the accuracy below is the expectation and the TTFT / final floor
 should be slightly better:
 
@@ -190,9 +200,11 @@ should be slightly better:
 1. `verify/install_clean.sh <checkout or bundle> <fresh dir>`: code only, into a fresh directory next to the existing
    deployment; checks every file against `verify/MANIFEST.md5` (`verify/make_bundle.sh` makes a bundle for a node
    without git access; `verify/make_manifest.sh` rewrites the manifest).
-2. `verify/host_check.py`, and where the release trees exist:
-   `python verify/release_defaults.py check <cp_split11 tree> <cand_1208 dsv41gk dir> <dsv41serve dir>` (this checkout
-   == the release sources with the release values as defaults; nothing else differs).
+2. `verify/host_check.py` (after `source pd/node_env.sh <role>`), and where the release trees exist:
+   `python verify/release_defaults.py check <cp_split11 tree> <cand_1208 dsv41gk dir> <dsv41serve dir>`: the code of
+   this checkout (syntax trees without docstrings; comments were rewritten) equals the release sources with three
+   listed sets of differences and nothing else: 41 release values as defaults, 1 companion edit, 53 path sites and
+   helper imports.
 3. One node: `REF_WDIR=<cp_split11 dumps of the 16 gate prompts> tests_cp/gate_devbox.sh` with a FRESH compile cache
    (`DEVPF`): bitwise 16/16, then the boundary suite, finals, cold and stress stages. No engine switch is passed:
    only paths.
@@ -207,7 +219,8 @@ should be slightly better:
   counts out-of-range gathered positions every call), not root-caused.
 - KL against the exact CPU reference on some single prompts is higher than with the cp_split9 kernels while every
   kernel is closer to fp64 than the path it replaced; accuracy is gated on the PD evals.
-- The engines read the data root `/mnt/nvme/dsv41` (`hf/inference`, `ref`, `store`) as fixed paths.
+- The one-node tests under `tests_cp/` still name the tokenizer and their test text / reference outputs by fixed
+  paths (`/mnt/nvme/models/DeepSeek-V4.1-Flash`, `/mnt/nvme/dsv41/prefill/ref/long.txt`, `--ref-dir`).
 - `hy4gk`, the patched kaena tree and `hy4pf` are external to this repository (Prerequisites).
 - A new checkout path or any kernel source change recompiles every program on the first start.
 - AgentX c32 was not measured on this release (a c32 point on an earlier build was prefill-bound).

@@ -1,4 +1,4 @@
-"""pd_requests.py --mode dump|dense [--url]: cp_split10 verification requests (12-09), serial, greedy 16 tokens, one JSON
+"""pd_requests.py --mode dump|dense [--url]: cp_split10 verification requests, serial, greedy 16 tokens, one JSON
 line each (tag, P, cached, out, s).
   dump:  short (P < 136), odd ~5K, 100K cold + its next turn (reuse), 300K cold, ~1M cold (push-oracle rooms).
   dense: ~1M cold + its cached next turn, then 40 distinct cold ~100K prompts back to back (the dense-cold stall check)."""

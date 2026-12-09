@@ -112,7 +112,7 @@ def tail_inputs(rank: int, P: int, rope: dict, table, *, chunk_start: int, chunk
     st["vcs"] = torch.tensor([P], dtype=torch.int32)
     ptok = ctx_pages * L.GRANULE // pieces
     st["live_pieces"] = torch.tensor([max(1, -(-P // ptok))], dtype=torch.int32)
-    want = ((torch.arange(P - L.WIN, P) if P >= L.WIN else torch.arange(L.WIN) % P) - T0).clamp(min=0)  # P < 128: rows [0, P) = positions 0..P-1 (the push convention; 12-04 fix)
+    want = ((torch.arange(P - L.WIN, P) if P >= L.WIN else torch.arange(L.WIN) % P) - T0).clamp(min=0)  # P < 128: rows [0, P) = positions 0..P-1 (the push convention; fix)
     st["tail_rows"] = (L.WIN + lay.row_of_off[want]).to(torch.int64)
     g = lay.row_of_off[P - 1 - T0]
     st["last_owner"] = torch.tensor([int(g) // lay.R], dtype=torch.int64)

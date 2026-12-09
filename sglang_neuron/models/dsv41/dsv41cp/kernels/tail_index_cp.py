@@ -343,7 +343,7 @@ def make_tail_index_rt():
 
 
 
-# DSV41CP_CMASK_ONCE=1 (12-09, PREFILL_TAIL_DESIGN 4.16 item 1): the candidate mask of the L24 / 28 / 32 / 36 scans
+# DSV41CP_CMASK_ONCE=1: the candidate mask of the L24 / 28 / 32 / 36 scans
 # (-inf, 0 at each row's candidate blocks; the same for all four: it depends only on L20's cand) is built ONCE, right
 # after L20 (tail.tail_group), by cand_mask_kernel, and passed to tail_cand_m_rt_kernel in place of cand (the
 # per-layer build - 2048 indirect DMAs a program, serialized, ~6 ms a layer - is skipped). Same mask bytes: the -inf

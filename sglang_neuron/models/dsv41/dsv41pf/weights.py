@@ -18,7 +18,9 @@ import numpy as np
 import torch
 from safetensors import safe_open
 
-MODEL = os.environ.get("DSV41_MODEL", "/mnt/nvme/models/DeepSeek-V4.1-Flash")
+from dsv41pf import paths as _paths
+
+MODEL = _paths.model_dir()
 TP = 4
 N_EXPERTS, EP = 384, 64
 E_LOCAL = N_EXPERTS // EP

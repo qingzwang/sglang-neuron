@@ -5,7 +5,7 @@ at their absolute positions (comp_r2 / idxk_r2 row j = positions 2j, 2j+1), so a
 the same offsets on both sides:
   decode  /dev/shm/dsv41_dstage  NS = 16 (record q = GK slot q = SGLang req_pool_idx - 1)
   prefill /dev/shm/dsv41_pstage  NS = prefill staging slots (the prefill runtime's choice)
-Regions (DESIGN.md section 7; bf16 stored as its 2-byte words):
+Regions (bf16 stored as its 2-byte words):
   meta        int64 [16]            see META
   win         bf16  [40, 136, 512]  p % 136 ring
   dspark_win  bf16  [3, 136, 512]   p % 136 ring

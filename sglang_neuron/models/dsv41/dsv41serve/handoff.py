@@ -1,5 +1,4 @@
-"""DSv4.1 PD KV hand-off over NIXL (LIBFABRIC / EFA), milestone 1: host bounce, DRAM to DRAM (owner: collectives agent;
-interface agreed with the integration agent, which owns every other dsv41serve file).
+"""DSv4.1 PD KV hand-off over NIXL (LIBFABRIC / EFA), milestone 1: host bounce, DRAM to DRAM.
 
 Registered by sglang_neuron/sglang_patches/kernel_kv_handoff (ModelSpec.kv_handoff = "dsv41serve.handoff"): AROUND
 hooks on upstream's NIXL KV manager, DECODE_HOOKS / PREFILL_HOOKS below.
@@ -54,7 +53,7 @@ TIMEOUT = float(os.environ.get("DSV41_XFER_TIMEOUT", "60"))
 # replicas' resident caches; carry_r2 + meta into the decode's staging record), src/dsv41serve/xfer_device.py
 LOG_EVERY = int(os.environ.get("DSV41_XFER_LOG_EVERY", "20"))
 # prefill engine: pf = dsv41pf (replicated caches, hand-off slot copies: xfer_device), cp = dsv41cp (Hy4 layout, stores
-# pushed in place: xfer_p3); integration agent's DSV41_PF_ENGINE
+# pushed in place: xfer_p3); DSV41_PF_ENGINE
 PF_ENGINE = os.environ.get("DSV41_PF_ENGINE", "cp")
 MODE = "device" if os.environ.get("DSV41_XFER_DEVICE", "1") == "1" else os.environ.get("DSV41_XFER_MODE", "host")
 assert MODE in ("host", "device"), MODE
@@ -399,7 +398,7 @@ def send_kvcache(original_fn, self, peer_name, prefill_kv_indices, dst_kv_ptrs, 
 
 # NIXL keeps each transfer handle's native request + descriptor lists until release_xfer_handle (a loopback test on the
 # PD node: 200 unreleased 20,000-descriptor handles = +354 MiB RssAnon, released = +0), and neither upstream's worker
-# nor this hand-off released them: the per-request native growth of the PD prefill (hc4-hc9). A room's handles are
+# nor this hand-off released them: the per-request native growth of the PD prefill. A room's handles are
 # queued when every write of the room is DONE (XD.wait_handles) and released once upstream has CONCLUDED the room
 # (its transfer_infos[room] popped by the worker after it awaited the room's handles) and >= 1 s passed: a state-based
 # guard, so a handle is never released while upstream may still poll it. Fallback: a room upstream never pops (a

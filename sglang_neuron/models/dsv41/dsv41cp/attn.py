@@ -1,5 +1,5 @@
 """S2: the encoder attention sublayer (L0..19) on the dsv41cp layout: dsv41pf.layer.attn_block's math with Hy4's KV
-discipline (PREFILL_LOG "S0 contract"):
+discipline:
 
   * the step's window KV / ratio-2 compressed rows / index keys are WRITTEN LOCALLY into the CP-index stores (each TP
     rank writes its sub-block of the CP rows, a TP all-gather of the residual rows first, as Hy4's kv_a parts);
@@ -177,7 +177,7 @@ def gather_comp2(g, st, comm, kern, stores, tag="", bufs=None):
     kv-source group g, the live pieces only: program outputs (one live copy, not per-program static scratch)."""
     cmp2, idx2 = stores[f"cmp2_{g}"], stores[f"idx2_{g}"]
     ex = getattr(kern, "extras", {}) or {}
-    if bufs is not None and "ctx_into" in ex and not comm.single and L.KV8.READ8:  # FP8 readers (12-08)
+    if bufs is not None and "ctx_into" in ex and not comm.single and L.KV8.READ8:  # FP8 readers
         comp = ex["ctx_into"](cmp2.index_select(0, st["cmp2_ctx"]), st["live_pieces"], st["pieces"], bufs["comp2"],
                               f"{tag}c{g}")  # comp RECORDS [ctx, 288] (cmp2_row order) for sparse_attn_fp8
         pages = torch.div(st["idx2_ctx"].reshape(-1, L.GROUPS)[:, 0], L.GROUPS, rounding_mode="trunc")

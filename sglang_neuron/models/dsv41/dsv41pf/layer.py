@@ -95,8 +95,8 @@ class Comm:
     def world_sum(self, x):
         return self._reduce(self.world_pg, x)
 
-    # (no all_to_all collectives: they hang async launches on trn2 and are slower than all_gather; the user
-    # ruled them out. The q / o reshards are TP all-gathers, the MoE dispatch a world all-gather.)
+    # (no all_to_all collectives: they hang async launches on trn2 and are slower than all_gather:
+    # they are not used. The q / o reshards are TP all-gathers, the MoE dispatch a world all-gather.)
     #
     #
     #
@@ -275,7 +275,7 @@ def _heads_of_rows(o, comm, t):
     return g.narrow(1, t * hl, hl) if isinstance(t, int) else g.index_select(1, t[1] if isinstance(t, tuple) else t)
 
 
-# A1 (DSV41CP_SMALL_FINAL=1, 12-08 root cause): neuronx-cc lowers some residual-row XLA ops with a row-count-dependent
+# A1 (DSV41CP_SMALL_FINAL=1, root cause): neuronx-cc lowers some residual-row XLA ops with a row-count-dependent
 # accumulation / reduction order, so their row results at R = 32 / 64 rows a rank (the 2048 / 4096 final programs)
 # differ from R = 256 (the 16384 program) on bitwise-equal inputs (device probe tests_cp/a1_mm_inv.py, a1_mminv.log):
 #   Engram (linear_q(emb, eg_wkv) 1.2e-4 of the elements at M <= 64; the whole Engram 2.5e-1 at M <= 64, 5e-4 at 128)

@@ -10,7 +10,7 @@ Per step (all active slots at once; idle slots run padding rows that write nothi
      samples, which keeps the target distribution), or a = the synthetic golden-AL schedule; committed tokens =
      d1 .. d_a + t_a; rows 0 .. a are kept (their KV stays), the next step starts at p + a + 1 with token t_a
   3. drafter call: window KV of the kept rows' main_x, then the draft block from t_a -> the next drafts
-Admission (PD): the prefill handoff (DESIGN.md section 7) is copied into the slot's caches; the slot's first step
+Admission (PD): the prefill handoff is copied into the slot's caches; the slot's first step
 has no drafts (its drafter call then seeds them).
 Canonical tokens / drafts (as Hy4's hy4gk_dfly runtime): every rank's copy of the sampled tokens and of the drafts is
 replaced by RANK 0's (a shared-memory broadcast, all 64 ranks are local) before the accept and before the drafts become
@@ -359,7 +359,7 @@ class DSv41GKCore:
     # ---------------- slots ----------------
     def admit(self, slot: int, prompt_ids: list, handoff: dict | None, temperature: float = 0.0, rows_from: int = 0,
               top_p: float = 1.0, top_k: int = -1, min_p: float = 0.0, seed: int | None = None):
-        """Activate a slot. handoff (DESIGN.md section 7, host tensors) is written into this rank's caches when
+        """Activate a slot. handoff (host tensors) is written into this rank's caches when
         this rank serves the slot; without a handoff (tests) the prompt runs through the GK itself.
         rows_from (even): positions [0, rows_from) of the compressed KV / index keys are already in this slot's caches
         (the session's previous turn; idle slots write nothing) and are not copied; handoff["comp_*"/"idxk_*"] may then
@@ -715,7 +715,7 @@ class DSv41GKCore:
         for si, s in enumerate(self.slots):
             if s.active and s.use_dev:
                 # the drafts this call's rows used (also for a held slot: it re-runs exactly these rows next call, as
-                # the two-call path keeps the drafts it drafted before the hold; before 12-04 a held slot fell back to
+                # the two-call path keeps the drafts it drafted before the hold; earlier a held slot fell back to
                 # the previous call's drafts - stale for its position, lower acceptance than two-call)
                 s.drafts = [int(x) for x in dr[si]]
             if not s.active or si in hold:
@@ -1191,7 +1191,7 @@ class DSv41GKCore:
     def _take_gather_bad(self, outs, fused: bool):
         """Detector (DSV41_IDX_GATHER_CHECK=1, default): the GK's last output (fused: before the drafter's drafts /
         window) = per program and index layer the count of gathered candidate positions that are neither -1 nor in
-        range (the 12-07 lane-gather corruption). Taken off the tuple, counted every call, logged when nonzero."""
+        range (the lane-gather corruption). Taken off the tuple, counted every call, logged when nonzero."""
         if os.environ.get("DSV41_IDX_GATHER_CHECK", "1") != "1":
             return outs
         i = len(outs) - (3 if fused else 1)

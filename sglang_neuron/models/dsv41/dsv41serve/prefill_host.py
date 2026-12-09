@@ -4,7 +4,7 @@ The SGLang prefill scheduler runs its chunked prefill (--chunked-prefill-size 16
 the DSPARK worker (worker.py), whose extend batches come here. Every request's chunk forward is one call of the
 dsv41pf PrefillEngine on every rank: eng.prefill(prompt, key=rid, upto=extend_end, rows_from=R, sampling=...). The
 engine plans its own chunks from its token-chain prefix cache, so calls inside the cached prefix do no device work. The
-final call (upto == P) returns the hand-off (DESIGN.md section 7) on rank 0's host and the first token, which the
+final call (upto == P) returns the hand-off on rank 0's host and the first token, which the
 engine samples (temperature / top-k / top-p / seed, the decode GK's noise at position P - 1).
 
 The hand-off goes into a staging record (stage.py, /dev/shm/dsv41_pstage) that the transfer layer pushes to the
@@ -28,6 +28,8 @@ import time
 
 import numpy as np
 import torch
+
+from dsv41serve import paths as _paths
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +76,7 @@ def _bcast_ints(vals, group):
 
 class Watchdog:
     """Rank 0: end the process when an engine call runs past its deadline (DSV41_PF_WATCHDOG s + 0.5 s / 1K tokens;
-    0: off). A device collective that never completes hangs every rank with no runtime error (soak_sgl4 10:36, under
+    0: off). A device collective that never completes hangs every rank with no runtime error (seen under
     DSV41PF_SYNC_PROGRAMS=1); the SGLang server then exits and serve_pd's restart loop starts it again."""
 
     def __init__(self, rank: int):
@@ -92,7 +94,7 @@ class Watchdog:
             if cap:
                 import subprocess
                 import time
-                out = os.path.join(os.environ.get("DSV41_PF_HANG_DIR", "/mnt/nvme/dsv41/pd/logs"),
+                out = os.path.join(_paths.env_path("DSV41_PF_HANG_DIR"),
                                    "hang_" + time.strftime("%H%M%S"))
                 try:
                     r = subprocess.run(["bash", cap, out], capture_output=True, text=True, timeout=240)

@@ -42,7 +42,7 @@ _DMA = {"dge_mode": nisa.dge_mode.none}
 _DYN = {}  # DMAs inside runtime loops / branches (a precomputed-descriptor DMA there fails to compile)
 _HW = {"dge_mode": nisa.dge_mode.hwdge}  # runtime-offset reads of kernel inputs inside runtime loops
 # shared-HBM names must be the same in both programs' traces: hy4 unique_name (reset at each kernel trace by
-# reset_trace_names); a module counter of our own gave the two programs different buffers (GK_LOG 12-03)
+# reset_trace_names); a module counter of our own gave the two programs different buffers
 from hy4gk.nkilib.models.glm53.core.utils.trace_names import reset_trace_names, unique_name as _uname  # noqa: E402
 
 
@@ -53,7 +53,7 @@ TOPK_SEL_MAX = 32768  # keys of one nisa.topk select (kaena TOPK_SELECT_MAX_KEYS
 # 16K capacity, so short contexts select exactly as before
 LAST_BLOCK_SEL = [None]
 IDX_TILE = int(__import__("os").environ.get("DSV41_IDX_TILE", "2048"))
-# DSV41_INDEXER_RERANK=1: exact FP32 selection (lowest-position ties), the rule agreed with the prefill (12-04):
+# DSV41_INDEXER_RERANK=1: exact FP32 selection (lowest-position ties), the rule agreed with the prefill:
 # FP32 relu x FP32 head weights (PE FP32), the BF16 stage-1 ranks the TRUNCATED high halves of the FP32 scores (their
 # low halves go to a uint16 lane buffer), the lanes' candidates carry their exact FP32 scores, and idx_exact picks
 # the exact top-k of the union (radix search, ties to the lowest position); merge = a top-k of the 0/1 selection.
@@ -61,46 +61,46 @@ RERANK = __import__("os").environ.get("DSV41_INDEXER_RERANK", "0") == "1"
 LANE_ONLY = [False]  # test hook: idx_select returns the lane's stage-1 candidates (no collectives)
 # layer 20's candidate-mask writes (the -BIG fill + the zero scatters) -> one fence instruction with explicit runtime
 # dependencies on all of them; every candidate user's in-loop mask read depends on it (DSV41_MASK_FENCE=1; default off until gated).
-# Without it the users' runtime-offset HWDGE reads were NOT ordered after the writer's indirect scatter at 1M (12-06:
+# Without it the users' runtime-offset HWDGE reads were NOT ordered after the writer's indirect scatter at 1M (seen as
 # NRT 1006 / garbage selections at layer 24, nondeterministic: a race; the first call read uninitialized memory).
 GATHER_CHECK = __import__("os").environ.get("DSV41_IDX_GATHER_CHECK", "1") == "1"  # detector (_check_positions)
 LAST_BAD = []  # trace-time handles: per lane gather [1, 1] fp32 = positions neither -1 nor in range (this program)
 _GFENCE = __import__("os").environ.get("DSV41_IDX_GFENCE", "0") == "1"
-GATHER_HBM = __import__("os").environ.get("DSV41_IDX_GATHER_HBM", "1") == "1"  # lane gather in HBM (default; GK_LOG 12-07/08)
+GATHER_HBM = __import__("os").environ.get("DSV41_IDX_GATHER_HBM", "1") == "1"  # lane gather in HBM (default)
 _AG_DBG = __import__("os").environ.get("DSV41_IDX_AG_DBG", "")  # debug / fix arms of the lane gather (sent | dep)
 LAST_DBG = []  # debug (DSV41_IDX_DBG_L2): each idx_select's lane / gathered candidates and merge output
 _KP_OFF = int(__import__("os").environ.get("DSV41_IDX_DBG_KPOFF", "0"))  # debug: keypos iota offset (exact shift)
 MASK_FENCE = __import__("os").environ.get("DSV41_MASK_FENCE", "0") == "1"  # default OFF until gated
 LAST_MASK_FENCE = [None]
-# FP8 index keys (DSV41_KV_FP8 contains "idx"; default OFF; docs/KV_FP8_DESIGN.md): the cache is uint8 [Nc / 32, REC]:
+# FP8 index keys (DSV41_KV_FP8 contains "idx"; default OFF): the cache is uint8 [Nc / 32, REC]:
 # per 32-key block, 128 x 32 e4m3 codes pre-transposed ([d][key]: a plain DMA gives the score loop its [d, keys]
 # tile; dma_transpose moves only 2-byte dtypes), then the 32 keys' fp32 pow2 row scales. Lossless against the bf16
 # keys (the keys are the checkpoint's MXFP4 fake-quant; tests/kvfp8_ref.py): codes x scale = the bf16 key, and the
 # scale is applied to the head-summed score (relu and a power of two commute with every fp32 rounding), so the
 # scores are bitwise the bf16 path's.
 IDXK_FP8 = "idx" in __import__("os").environ.get("DSV41_KV_FP8", "")
-# DSV41_KV_FP8_IDX_CONST=k (candidate contract amendment, 12-07): every key of the cache is stored against the ONE
+# DSV41_KV_FP8_IDX_CONST=k (candidate contract amendment): every key of the cache is stored against the ONE
 # scale 2^k (real caches: row max in [0.75, 4], exact at 2^-5 for 100 % of 2.5M rows at 1M), so the score loop reads
 # no scales: 2^k is folded into the head weights (pow2: exact) and the per-key multiply disappears
 IDXK_CONST = __import__("os").environ.get("DSV41_KV_FP8_IDX_CONST", "")
 # TIMING ONLY (wrong outputs): DSV41_IDX_ABL=comma list of score-loop parts to drop - kdma (key reads), mm (both
 # matmuls + relu), relu, mask (mask / candidate ops), write (score snake writes)
-# DSV41_KV_FP8_PAIR=1 (12-07 race diagnosis / candidate layout): the idx record's codes as KEY PAIRS [KB/2][128 d][2]
+# DSV41_KV_FP8_PAIR=1 (race diagnosis / candidate layout): the idx record's codes as KEY PAIRS [KB/2][128 d][2]
 # so the score loop reads them with the bf16 path's dma_transpose of 2-byte elements (a pair = one uint16), instead of
 # the plain runtime-offset dma_copy whose FP8 results were nondeterministic
 _FP8_PAIR = __import__("os").environ.get("DSV41_KV_FP8_PAIR", "1") == "1"  # default (the plain read raced)
-# profile-driven score-loop restructure (12-07 PROFILE P1): DSV41_IDX_NR = raw / relu ring depth (2 today: the next q.k
+# profile-driven score-loop restructure (PROFILE P1): DSV41_IDX_NR = raw / relu ring depth (2 today: the next q.k
 # waited on the previous relu freeing its PSUM tile), DSV41_IDX_FUSE=1: the mask add writes the bf16 snake tile
 # directly (no separate CAST; the block max reads the bf16 scores: max and pow2-free round commute)
 _SC_ENG = __import__("os").environ.get("DSV41_KV_FP8_SCALE_ENG", "")  # the per-key scale multiply engine (gpsimd / scalar; default Vector)
 _NR = int(__import__("os").environ.get("DSV41_IDX_NR", "2"))
-# DSV41_IDX_STR = head-sum PSUM (st) ring depth (12-08 in-situ profile: PE head-sum waited 2.1 ms a step on Vector
+# DSV41_IDX_STR = head-sum PSUM (st) ring depth (in-situ profile: PE head-sum waited 2.1 ms a step on Vector
 # freeing the 2 st tiles); independent of the raw / relu ring (NR)
-_CASTF = __import__("os").environ.get("DSV41_CAST_FOLD", "0") == "1"  # 12-08 r2: fold casts into producers
+_CASTF = __import__("os").environ.get("DSV41_CAST_FOLD", "0") == "1"  # r2: fold casts into producers
 _STR = int(__import__("os").environ.get("DSV41_IDX_STR", "2"))
 _CMR = int(__import__("os").environ.get("DSV41_IDX_CMR", "2"))  # cand-mask tile ring depth (DMA waited on Vector WAR)
-_FUSE = __import__("os").environ.get("DSV41_IDX_FUSE", "1") == "1"  # default on 12-08 (1M -2.3 ms a step, token-identical)
-_FP8_RAW = __import__("os").environ.get("DSV41_KV_FP8_RAW", "0") == "1"  # diagnosis (12-07): explicit key-DMA -> matmul dependency
+_FUSE = __import__("os").environ.get("DSV41_IDX_FUSE", "1") == "1"  # default on (1M -2.3 ms a step, token-identical)
+_FP8_RAW = __import__("os").environ.get("DSV41_KV_FP8_RAW", "0") == "1"  # diagnosis: explicit key-DMA -> matmul dependency
 _ABL = set(x for x in __import__("os").environ.get("DSV41_IDX_ABL", "").split(",") if x)
 # keys a block: 32 for the ratio-1 index (one prefill IDX1 page row-group), 16 for ratio 2 (IDX2): KB = REC / 132
 def _kb_rec(cache):
@@ -262,7 +262,7 @@ def prealloc_gather_tiles(kl, cand_source: bool):
 def _check_positions(cp, F: int, bound: int):
     """Detector (DSV41_IDX_GATHER_CHECK, default on): the gathered candidate positions cp [8, 16 F] int32 HBM must be
     -1 (dead) or in [0, bound). Per partition, the count of the others (this program) -> LAST_BAD ([128, 1] fp32
-    SBUF; summed on the host). The 12-07 gather corruption put fp32 bit patterns (~1.1e9) there.
+    SBUF; summed on the host). The gather corruption put fp32 bit patterns (~1.1e9) there.
     Cheap form: valid <=> |p - m| <= h with m = (bound - 2) / 2, h = bound / 2 ([-1, bound - 1]) (one ACT op), then one
     compare+reduce op; no partition reduce (GpSimd) on the step's path."""
     if not GATHER_CHECK or not bound:
@@ -282,10 +282,10 @@ def _check_positions(cp, F: int, bound: int):
 
 def _gather_lane_candidates_hbm(vals, pos, cols, vwords, vdt, slot, slots, chip_group):
     """DSV41_IDX_GATHER_HBM: _gather_lane_candidates with the chip all_gather in HBM. The program pair still swaps
-    halves through the SBUF sendrecv (its descriptors address the peer's real tile, verified 12-07), the pair then goes
+    halves through the SBUF sendrecv (its descriptors address the peer's real tile, verified), the pair then goes
     to private HBM, all_gather HBM -> private HBM (collective_dim 0, rank-major), then the cv / cp copies HBM -> HBM.
     Same values and order as the SBUF path. (A shared-HBM pair written by both programs + core_barrier read the peer
-    half early, measured 12-08.)"""
+    half early, measured.)"""
     prg = nl.program_id(0)
     loc = _sb((P_MAX, slot), nl.int32)
     nisa.dma_copy(dst=loc.view(vdt)[0:P_MAX, 0:cols], src=vals.reshape((P_MAX, cols)))
@@ -297,10 +297,10 @@ def _gather_lane_candidates_hbm(vals, pos, cols, vwords, vdt, slot, slots, chip_
     # MoE's LNC2 HBM gather form (moe._all_gather_shared_lnc2): shared-HBM src and dst, both programs issue it,
     # core-barriered. Both programs write the SAME full pair into the shared src (identical bytes).
     # uint8-typed exchange buffers: the HBM all_gather of int32 data was NOT bit-exact (remote words came back with
-    # their low bits rounded, as if through fp32; measured 12-08); bytes are exact through any such conversion
+    # their low bits rounded, as if through fp32; measured); bytes are exact through any such conversion
     pr = nl.ndarray((P_MAX, 2, 4 * slot), dtype=nl.uint8, buffer=nl.shared_hbm, name=_uname("lc_gpair"))
     w = nisa.dma_copy(dst=pr.view(nl.int32), src=pair)
-    if _GFENCE:  # the 12-08 fenced form (a runtime dependency on the DMA): NCC_IXDR001 in some graphs (gkC)
+    if _GFENCE:  # the fenced form (a runtime dependency on the DMA): NCC_IXDR001 in some graphs
         m0 = nisa.memset(dst=_sb((1, 1)), value=0.0, engine=nisa.engine.gpsimd)
         m0.depends_on(w, kind=nisa.dependency.runtime)
         b = nisa.core_barrier(data=pr, cores=(0, 1))
@@ -320,7 +320,7 @@ def _gather_lane_candidates_hbm(vals, pos, cols, vwords, vdt, slot, slots, chip_
         for r in range(4):
             for h in range(2):
                 ln = 2 * r + h
-                # values moved as int32 WORDS (bf16 views of the HBM gather buffer mis-addressed ranks >= 1, 12-08)
+                # values moved as int32 WORDS (bf16 views of the HBM gather buffer mis-addressed ranks >= 1)
                 if vdt == nl.float32:
                     nisa.dma_copy(dst=cv.view(nl.int32)[0:P_MAX, j, ln, 0:sc], src=allc[r, 0:P_MAX, h, j * sc:(j + 1) * sc])
                 else:
@@ -784,7 +784,7 @@ def idx_select(
         nisa.memset(dst=ds, value=0)
     sel_m = [_sel_tiles(1, TOPK) for _ in range(NCH)]
     sel_b = [_sel_tiles(1, kloc)] if cand_source else None
-    # Ordering. A runtime loop's DMA writes are not reliably ordered before code after the loop (LONGCTX_LOG). Every
+    # Ordering. A runtime loop's DMA writes are not reliably ordered before code after the loop. Every
     # iteration but the last is complete before the loop ends (the next iteration overwrites the DMA's SBUF source:
     # WAR inside the loop); the LAST tile(s) are DMA-written once more here, statically, from the SBUF tiles that
     # still hold them (same data, so the race with the in-loop copy is harmless), and then the whole lane buffer(s)

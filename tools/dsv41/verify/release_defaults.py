@@ -7,10 +7,16 @@ the checkout's model code is the release sources with exactly those defaults cha
   <dsv41gk dir>    the released decode GK package directory (cand_1208)
   <dsv41serve dir> the released serving glue package directory
 
-For every released *.py the check applies TABLE to the release source (the default argument of each
-os.environ.get(NAME, default) read of a TABLE name, nothing else) plus the EXTRA edits and compares the result with
-this checkout's file byte for byte. It lists REMOVED release modules and files only this checkout has (ADDED), and
-fails on anything else. Host only (ast), no device.
+For every released *.py the check applies to the release source, and nothing else:
+  1. TABLE: the default argument of each os.environ.get(NAME, default) read of a TABLE name;
+  2. EXTRA: the listed edits TABLE's rule does not cover;
+  3. PATH_EDITS: each fixed machine path replaced by a call of the package's paths.py helper (which reads the
+     environment and has no built-in path), plus the helper's import line;
+and compares the result with this checkout's file as CODE: the two abstract syntax trees with every docstring removed
+must be equal (comments are not part of the tree). So comments and docstrings may differ from the release sources
+(they were rewritten), and every other token may not, outside the three listed sets. It lists REMOVED release modules
+and files only this checkout has (ADDED), prints the number of allowed differences, and fails on anything else.
+Host only (ast), no device.
 
 TABLE: name -> (release source default, release value = this checkout's default). The release value is the one the
 release ran with on every role that reads the switch (tools/dsv41/README.md, "Release switches")."""
@@ -41,9 +47,65 @@ EXTRA = [
     ("dsv41cp/engine.py", 'self._install_fence(os.environ["DSV41CP_FENCE"])',
      'self._install_fence(os.environ.get("DSV41CP_FENCE", "enc"))'),
 ]
+# fixed machine paths -> the package's paths.py helper: (file, release text, this checkout's text, occurrences)
+GK_IMP = "from dsv41gk import paths as _paths"
+CPGK_IMP = "from dsv41cp import paths as _paths"
+CFG_OLD = 'json.load(open("/mnt/nvme/dsv41/hf/inference/config.json"))'
+CFG_NEW = 'json.load(open(_paths.hf_inference() + "/config.json"))'
+PATH_EDITS = []
+for d, imp in (("dsv41gk", GK_IMP), ("dsv41cp/_gk", CPGK_IMP)):
+    PATH_EDITS += [
+        (f"{d}/host.py", "import numpy as np\nimport torch\n", "import numpy as np\nimport torch\n\n" + imp + "\n", 1),
+        (f"{d}/host.py", 'MODEL = "/mnt/nvme/models/DeepSeek-V4.1-Flash"', "MODEL = _paths.model_dir()", 1),
+        (f"{d}/host.py", CFG_OLD, CFG_NEW, 2),
+        (f"{d}/host.py", 'sys.path.insert(0, "/mnt/nvme/dsv41/hf/inference")', "sys.path.insert(0, _paths.hf_inference())", 1),
+        (f"{d}/host.py", 'sys.path.insert(0, "/mnt/nvme/dsv41/ref")', "sys.path.insert(0, _paths.ref_dir())", 1),
+        (f"{d}/host.py", 'cache = "/mnt/nvme/dsv41/store/engram_token_map.npy"', 'cache = _paths.store() + "/engram_token_map.npy"', 1),
+        (f"{d}/engram_dev.py", "import json\nimport sys\n\nimport numpy as np\n", "import json\nimport sys\n\nimport numpy as np\n\n" + imp + "\n", 1),
+        (f"{d}/engram_dev.py", 'CONFIG = "/mnt/nvme/dsv41/hf/inference/config.json"', 'CONFIG = _paths.hf_inference() + "/config.json"', 1),
+        (f"{d}/engram_dev.py", 'sys.path.insert(0, "/mnt/nvme/dsv41/hf/inference")', "sys.path.insert(0, _paths.hf_inference())", 1),
+    ]
+PATH_EDITS += [
+    ("dsv41gk/engram_dev.py", 'TOKEN_MAP = "/mnt/nvme/dsv41/store/engram_token_map.npy"', 'TOKEN_MAP = _paths.store() + "/engram_token_map.npy"', 1),
+    ("dsv41cp/_gk/engram_dev.py", 'TOKEN_MAP = __import__("os").environ.get("DSV41CP_ENGRAM_TOKEN_MAP", "/mnt/nvme/dsv41/store/engram_token_map.npy")',
+     'TOKEN_MAP = __import__("os").environ.get("DSV41CP_ENGRAM_TOKEN_MAP") or (_paths.store() + "/engram_token_map.npy")', 1),
+    ("dsv41gk/loaders.py", "import os\nimport sys\n", "import os\nimport sys\n\n" + GK_IMP + "\n", 1),
+    ("dsv41gk/loaders.py", 'STORE = os.environ.get("DSV41_STORE", "/mnt/nvme/dsv41/store")', "STORE = _paths.store()", 1),
+    ("dsv41gk/loaders.py", 'sys.path.insert(0, os.environ.get("DSV41_SRC", "/mnt/nvme/dsv41/src"))',
+     'sys.path.insert(0, os.environ.get("DSV41_SRC") or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))', 1),
+    ("dsv41gk/store_attn.py", "import numpy as np\nimport torch\n", "import numpy as np\nimport torch\n\n" + GK_IMP + "\n", 1),
+    ("dsv41gk/store_attn.py", 'MODEL = "/mnt/nvme/models/DeepSeek-V4.1-Flash"', "MODEL = _paths.model_dir()", 1),
+    ("dsv41gk/store_moe.py", "import ml_dtypes\nimport numpy as np\n", "import ml_dtypes\nimport numpy as np\n\n" + GK_IMP + "\n", 1),
+    ("dsv41gk/store_moe.py", 'MODEL = "/mnt/nvme/models/DeepSeek-V4.1-Flash"', "MODEL = _paths.model_dir()", 1),
+    ("dsv41gk/store_attn_fp8.py", "import numpy as np\nimport ml_dtypes\n", "import numpy as np\nimport ml_dtypes\n\n" + GK_IMP + "\n", 1),
+    ("dsv41gk/store_attn_fp8.py", 'ap.add_argument("--store", default="/mnt/nvme/dsv41/store")\n    a = ap.parse_args()\n',
+     'ap.add_argument("--store", default=None)\n    a = ap.parse_args()\n    a.store = a.store or _paths.store()\n', 1),
+    ("dsv41cp/mlp.py", "from dsv41pf import layer as LY\n", "from dsv41cp import paths as _paths\nfrom dsv41pf import layer as LY\n", 1),
+    ("dsv41cp/mlp.py", 'STORE = "/mnt/nvme/dsv41/store/moe"', 'STORE = _paths.store() + "/moe"', 1),
+    ("dsv41pf/host.py", "from dsv41pf.weights import Ckpt\n", "from dsv41pf import paths as _paths\nfrom dsv41pf.weights import Ckpt\n", 1),
+    ("dsv41pf/host.py", 'INFERENCE = "/mnt/nvme/dsv41/hf/inference"', "INFERENCE = _paths.hf_inference()", 1),
+    ("dsv41pf/host.py", 'tokenizer=None, cache_dir="/mnt/nvme/dsv41/prefill/cache"):', "tokenizer=None, cache_dir=None):", 1),
+    ("dsv41pf/host.py", 'AutoTokenizer.from_pretrained("/mnt/nvme/models/DeepSeek-V4.1-Flash")', "AutoTokenizer.from_pretrained(_paths.model_dir())", 1),
+    ("dsv41pf/dist.py", "import os\nimport time\n", "import os\nimport time\n\nfrom dsv41pf import paths as _paths\n", 1),
+    ("dsv41pf/dist.py", 'cache = cache or os.environ.get("DSV41PF_CACHE", "/mnt/nvme/dsv41/prefill/cache")', 'cache = cache or _paths.env_path("DSV41PF_CACHE")', 1),
+    ("dsv41pf/engine.py", "from dsv41pf import ops\n", "from dsv41pf import ops\nfrom dsv41pf import paths as _paths\n", 1),
+    ("dsv41pf/engine.py", 'root = os.environ.get("DSV41PF_WCACHE", "/mnt/nvme/dsv41/prefill/wcache")', 'root = _paths.env_path("DSV41PF_WCACHE")', 2),
+    ("dsv41pf/engine.py", 'os.environ.get("DSV41PF_TAIL_DUMP", "/mnt/nvme/dsv41/prefill/runs/tail_dump.pt")', '_paths.env_path("DSV41PF_TAIL_DUMP")', 1),
+    ("dsv41pf/weights.py", "from safetensors import safe_open\n", "from safetensors import safe_open\n\nfrom dsv41pf import paths as _paths\n", 1),
+    ("dsv41pf/weights.py", 'MODEL = os.environ.get("DSV41_MODEL", "/mnt/nvme/models/DeepSeek-V4.1-Flash")', "MODEL = _paths.model_dir()", 1),
+    ("dsv41serve/model.py", "from sglang_neuron.models.base import NeuronModel\n", "from dsv41serve import paths as _paths\nfrom sglang_neuron.models.base import NeuronModel\n", 1),
+    ("dsv41serve/model.py", 'self.store = os.environ.get("DSV41_STORE", "/mnt/nvme/dsv41/store")', "self.store = _paths.store()", 1),
+    ("dsv41serve/shim.py", "import os\nfrom pathlib import Path\n", "import os\nfrom pathlib import Path\n\nfrom dsv41serve import paths as _paths\n", 1),
+    ("dsv41serve/shim.py", 'MODEL = "/mnt/nvme/models/DeepSeek-V4.1-Flash"', "MODEL = _paths.model_dir()", 1),
+    ("dsv41serve/prefill_host.py", "import numpy as np\nimport torch\n", "import numpy as np\nimport torch\n\nfrom dsv41serve import paths as _paths\n", 1),
+    ("dsv41serve/prefill_host.py", 'os.environ.get("DSV41_PF_HANG_DIR", "/mnt/nvme/dsv41/pd/logs")', '_paths.env_path("DSV41_PF_HANG_DIR")', 1),
+    ("dsv41serve/prefill_host_cp.py", "import logging\nimport os\nimport threading\nimport time\n", "import logging\nimport os\nimport threading\nimport time\n\nfrom dsv41serve import paths as _paths\n", 1),
+    ("dsv41serve/prefill_host_cp.py", 'd = os.environ.get("DSV41_PF_REPLAY_DIR", "/mnt/nvme/dsv41/pd/logs/replay")', 'd = _paths.env_path("DSV41_PF_REPLAY_DIR")', 1),
+]
+
 # release modules this checkout does not carry (unreachable from the serving entry points and the kept tests)
 REMOVED = {"dsv41serve/pd.py", "dsv41pf/server.py", "dsv41pf/compare.py", "dsv41pf/kernels/skew.py"}
-ADDED = {"dsv41gk/__init__.py"}
+ADDED = {"dsv41gk/__init__.py", "dsv41gk/paths.py", "dsv41cp/paths.py", "dsv41pf/paths.py", "dsv41serve/paths.py"}
 
 
 def flipped(text: str, rel: str):
@@ -64,12 +126,31 @@ def flipped(text: str, rel: str):
         b = lines[ln - 1].encode()  # ast columns are utf-8 byte offsets
         lines[ln - 1] = (b[:c0] + new.encode() + b[c1:]).decode()
     out = "\n".join(lines)
+    extra = paths = 0
     for f, old, new in EXTRA:
         if rel == f:
             if out.count(old) != 1:
                 raise ValueError(f"{rel}: EXTRA text not found exactly once: {old}")
             out = out.replace(old, new)
-    return out, len(edits)
+            extra += 1
+    for f, old, new, n in PATH_EDITS:
+        if rel == f:
+            if out.count(old) != n:
+                raise ValueError(f"{rel}: PATH_EDITS text found {out.count(old)} times, expected {n}: {old!r}")
+            out = out.replace(old, new)
+            paths += n
+    return out, (len(edits), extra, paths)
+
+
+def code_of(text: str) -> str:
+    """The module's code: its syntax tree with every docstring (string-expression statement) removed, dumped."""
+    tree = ast.parse(text)
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if isinstance(body, list):
+            node.body = [s for s in body if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant)
+                                                 and isinstance(s.value.value, str))]
+    return ast.dump(tree)
 
 
 def pyfiles(root: str, pkg: str) -> dict:
@@ -93,7 +174,8 @@ def check(prefill_tree: str, gk_dir: str, serve_dir: str) -> int:
     mine = {}
     for pkg in ("dsv41cp", "dsv41pf", "dsv41gk", "dsv41serve"):
         mine.update(pyfiles(os.path.join(here, pkg), pkg))
-    bad = flips = same = 0
+    bad = same = 0
+    counts = [0, 0, 0]
     for k in sorted(set(rel) | set(mine)):
         if k not in mine:
             print(("REMOVED " if k in REMOVED else "MISSING ") + k)
@@ -109,14 +191,15 @@ def check(prefill_tree: str, gk_dir: str, serve_dir: str) -> int:
             print(f"UNHANDLED {e}")
             bad += 1
             continue
-        if want != open(mine[k]).read():
-            print(f"DIFFERENT {k}: not the release source with the TABLE defaults")
+        if code_of(want) != code_of(open(mine[k]).read()):
+            print(f"DIFFERENT {k}: its code is not the release source with the listed differences")
             bad += 1
         else:
-            flips += n
+            counts = [a + b for a, b in zip(counts, n)]
             same += 1
-    print(f"files equal to the release source with the release defaults: {same}; default reads changed: {flips}; "
-          f"problems: {bad}")
+    print(f"files whose code equals the release source with the listed differences: {same}; allowed differences: "
+          f"{sum(counts)} = {counts[0]} default reads (TABLE) + {counts[1]} EXTRA + {counts[2]} path sites and helper "
+          f"imports (PATH_EDITS); problems: {bad}")
     print("RELEASE_DEFAULTS_CHECK " + ("PASS" if not bad else "FAIL"))
     return 1 if bad else 0
 

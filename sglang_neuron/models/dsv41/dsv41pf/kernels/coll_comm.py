@@ -3,7 +3,7 @@
 tests/test_coll.py for the bit-exactness / timing checks.
 
 DSV41PF_NKI_COLL_OPS (comma list): which collectives go to NKI: tp_ag, tp_rs, world_ag, world_rs, + fused forms win,
-comb, multi, cache; the rest stay XLA. No all-to-all of any kind (lead / user directive 12-03). DSV41PF_NKI_COLL_ISSUE (both | p0), DSV41PF_NKI_COLL_STAGE (direct | copy).
+comb, multi, cache; the rest stay XLA. No all-to-all of any kind (all-to-all collectives are not used on trn2). DSV41PF_NKI_COLL_ISSUE (both | p0), DSV41PF_NKI_COLL_STAGE (direct | copy).
 """
 from __future__ import annotations
 

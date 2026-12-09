@@ -20,7 +20,7 @@ H = 5120
 V_S = 2020
 _DMA = {"dge_mode": nisa.dge_mode.none}
 # shared-HBM names must be the same in both programs' traces: hy4 unique_name (reset at each kernel trace by
-# reset_trace_names); a module counter of our own gave the two programs different buffers (GK_LOG 12-03)
+# reset_trace_names); a module counter of our own gave the two programs different buffers
 from hy4gk.nkilib.models.glm53.core.utils.trace_names import reset_trace_names, unique_name as _uname  # noqa: E402
 
 

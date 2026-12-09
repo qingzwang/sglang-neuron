@@ -1,4 +1,4 @@
-"""FP8-native READER of the gathered index-key tiles (12-08; contract v1.1 pair tiles, v1.2 const scale 2^-5).
+"""FP8-native READER of the gathered index-key tiles (contract v1.1 pair tiles, v1.2 const scale 2^-5).
 
 idx_fp8_into_kernel: gathered pair tiles bf16-typed [NT, 66 kb] (logical tile order, tile t = keys [t kb, t kb + kb):
 [kb / 2 pairs][128 d][2] e4m3fn code bytes, then kb fp32 row scales) -> the prefill indexer's FP8 key input

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""dsv41cp FFN sublayer (S2, perf agent): mlp_block(W, L, cfg, h, pre, st, comm, kern, t) -> (h, pre_next).
+"""dsv41cp FFN sublayer (S2): mlp_block(W, L, cfg, h, pre, st, comm, kern, t) -> (h, pre_next).
 
 THE MATH is dsv41pf.layer.ffn_block's (validated against the CPU reference in the old engine's accuracy suite): mHC
 front (mixes + Sinkhorn, pre, ffn_norm), the gate (fp32 scores, sqrt-softplus + noaux bias, top-6, route_scale),
@@ -13,7 +13,7 @@ THE COLLECTIVES are Hy4 prefill_cp.layer.mlp_block's, on the residual rows (L.re
   expert a TP all-gather of x; here its input (this CP index's Q = 4R rows) is the slice [4cR, 4cR + Q) of the
   world-gathered x (the same bytes, one collective fewer). No all-to-all.
 
-EXPERTS: EP64 (rank r owns [6r, 6r+6)), in the decode GK's store (/mnt/nvme/dsv41/store/moe, dsv41gk/store_moe.py):
+EXPERTS: EP64 (rank r owns [6r, 6r+6)), in the decode GK's store ($DSV41_STORE/moe, dsv41gk/store_moe.py):
 routed_gate_up_weights [6, H, 2, I] / routed_down_weights [6, I, H] trn2-E4M3 bytes (|v| <= 192, so the same bytes
 as e4m3fn) with fp32 power-of-two output-row scales, byte-identical to dsv41pf.weights.fp4_rowfp8
 (tests_cp/check_store_moe.py). store_expert_weights() maps them zero-copy (np.load mmap) into W's moe_* keys, so one
@@ -29,10 +29,11 @@ from __future__ import annotations
 import numpy as np
 import torch
 
+from dsv41cp import paths as _paths
 from dsv41pf import layer as LY
 from dsv41pf.weights import E_LOCAL
 
-STORE = "/mnt/nvme/dsv41/store/moe"
+STORE = _paths.store() + "/moe"
 
 
 def mlp_block(W, L, cfg, h, pre, st, comm, kern, t, dbg=None):

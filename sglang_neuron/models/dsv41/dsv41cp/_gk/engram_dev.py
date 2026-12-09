@@ -23,8 +23,10 @@ import sys
 
 import numpy as np
 
-CONFIG = "/mnt/nvme/dsv41/hf/inference/config.json"
-TOKEN_MAP = __import__("os").environ.get("DSV41CP_ENGRAM_TOKEN_MAP", "/mnt/nvme/dsv41/store/engram_token_map.npy")  # build: tools/build_token_map.py
+from dsv41cp import paths as _paths
+
+CONFIG = _paths.hf_inference() + "/config.json"
+TOKEN_MAP = __import__("os").environ.get("DSV41CP_ENGRAM_TOKEN_MAP") or (_paths.store() + "/engram_token_map.npy")  # build: tools/build_token_map.py
 NLIMB = 9  # 7-bit limbs of a 63-bit value
 LBITS = 7
 NS = 4  # shifts (max n-gram size)
@@ -35,7 +37,7 @@ NCOL = NI * NHEAD  # 24 hashes a layer
 
 def layout():
     """(token_map int64 [V], mult int64 [2, 4], primes int64 [2, 3, 8], offsets int64 [2, 24], pad raw id)."""
-    sys.path.insert(0, "/mnt/nvme/dsv41/hf/inference")
+    sys.path.insert(0, _paths.hf_inference())
     import engram as E
 
     cfg = json.load(open(CONFIG))

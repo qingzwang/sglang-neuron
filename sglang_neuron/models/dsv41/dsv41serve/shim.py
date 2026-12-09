@@ -16,7 +16,9 @@ import json
 import os
 from pathlib import Path
 
-MODEL = "/mnt/nvme/models/DeepSeek-V4.1-Flash"
+from dsv41serve import paths as _paths
+
+MODEL = _paths.model_dir()
 THINKING_OFF = ("{#- dsv41serve: thinking off by default (the request turns it on: thinking_mode=\"thinking\" or "
                 "enable_thinking=true) -#}\n"
                 "{%- if thinking_mode is not defined and (enable_thinking is not defined or enable_thinking is none) -%}"

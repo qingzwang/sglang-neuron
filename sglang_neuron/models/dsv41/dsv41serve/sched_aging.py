@@ -1,7 +1,7 @@
 """sched_aging.py: bounded waiting for SGLang's --schedule-policy shortest-prefill-first on the PD prefill.
 
 Shortest-prefill-first orders the waiting queue by uncached work, so under a steady stream of follow-ups and shorter
-colds the longest cold can wait forever (soak_sb1: two ~190K-token colds of the start burst timed out at 1800 s
+colds the longest cold can wait forever (in one soak two ~190K-token colds of the start burst timed out at 1800 s
 without being scheduled). This wraps SchedulePolicy._sort_by_shortest_prefill with aging: a request that has stayed in
 the waiting queue for more than DSV41_PF_AGE_PASSES scheduling passes (default 60) moves to the front, oldest first,
 ahead of every un-aged request; the others keep shortest-prefill-first order.

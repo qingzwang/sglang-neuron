@@ -15,7 +15,7 @@ import nki.isa as nisa
 import nki.language as nl
 
 F32 = nl.float32
-FQ_FUSE = [__import__("os").environ.get("DSV41_FQ_FUSE", "1") == "1"]  # 12-08 lever (c), bit-exact op fusion
+FQ_FUSE = [__import__("os").environ.get("DSV41_FQ_FUSE", "1") == "1"]  # lever (c), bit-exact op fusion
 I32 = nl.int32
 
 
@@ -34,7 +34,7 @@ def rmsnorm_rows(x: nl.NkiTensor, w: nl.NkiTensor, eps: float, out_dtype=nl.bflo
     """x [R, D] (any float) -> w * x * rsqrt(mean(x^2) + eps), fp32 math, rounded once to out_dtype.
     ``w``: SBUF [R, D] fp32 (load_row_bcast). ``out``: an [R, D] SBUF view to write instead of a new tile."""
     R, D = x.shape
-    if FQ_FUSE[0]:  # 12-08 lever (c): no fp32 copy of x, x * rstd * w in ONE Vector op (fp32 intermediate, one rounding)
+    if FQ_FUSE[0]:  # lever (c): no fp32 copy of x, x * rstd * w in ONE Vector op (fp32 intermediate, one rounding)
         sq = _sb((R, D))
         ss = _sb((R, 1))
         nisa.activation(dst=sq, op=nl.square, data=x, reduce_op=nl.add, reduce_res=ss)
@@ -70,7 +70,7 @@ def rope_tail(x: nl.NkiTensor, cos: nl.NkiTensor, sin: nl.NkiTensor, rope_dim: i
     h = rope_dim // 2
     o3 = x3 if out is None else (out.reshape((R, G, D)) if len(out.shape) == 2 else out)
     tail = x3[0:R, 0:G, D - rope_dim:D].reshape((R, G, h, 2))
-    if FQ_FUSE[0]:  # 12-08 lever (c): no fp32 copies of a / b in or ra / rb out (4 products, then 2 ops writing x's dtype)
+    if FQ_FUSE[0]:  # lever (c): no fp32 copies of a / b in or ra / rb out (4 products, then 2 ops writing x's dtype)
         if len(cos.shape) == 3:
             c3, s3 = cos, sin
         else:

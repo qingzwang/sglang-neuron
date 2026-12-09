@@ -1,4 +1,4 @@
-"""Replay a captured PD prefill call sequence (the integration agent's replay log: calls.jsonl + <rid>.npy prompt ids)
+"""Replay a captured PD prefill call sequence (the serving glue's replay log: calls.jsonl + <rid>.npy prompt ids)
 on the dev box, 64 ranks.  Forwards F0..F1 are replayed call by call in batch order; a request whose first replayed
 call starts at a cached prefix gets that prefix built first (cold 16K chunks of its own ids, not timed). Pages: each
 rid its own shuffled pages. The whole window is replayed REPS times (fresh rid keys / pages each time).

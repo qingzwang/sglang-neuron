@@ -110,7 +110,7 @@ def _recip_eps(x, eps_t):
 
 def _colsum_norm(c, T: int, n: int, eps_t):
     """c [P, T, n(j), n(k)] /= (sum_j c + eps) (in place): 1 reduce (over a transposed view) + reciprocal(x + eps)
-    on the Scalar engine + 1 multiply. (GpSimd: 2.5x slower, measured 12-02.)"""
+    on the Scalar engine + 1 multiply. (GpSimd: 2.5x slower, measured.)"""
     cs = nl.ndarray((P_MAX, T, n, 1), dtype=nl.float32, buffer=nl.sbuf)
     cv = c.reshape((P_MAX, T * n * n)).ap(pattern=[[T * n * n, P_MAX], [n * n, T], [1, n], [n, n]], offset=0)
     nisa.tensor_reduce(dst=cs, op=nl.add, data=cv, axis=3, keepdims=True)

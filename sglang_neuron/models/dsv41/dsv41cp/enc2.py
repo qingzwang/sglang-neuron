@@ -1,4 +1,4 @@
-"""ENC2 (DSV41CP_ENC2=1, 12-08; docs/ENCODER_S2_DESIGN.md): the encoder sub-chunk as 3 NEFFs / 4 executions (Hy4 _CPStep
+"""ENC2 (DSV41CP_ENC2=1): the encoder sub-chunk as 3 NEFFs / 4 executions (Hy4 _CPStep
 pattern, hy4pf/serve/runtime.py:376-452):
 
   cp_e2pre{nb}_{cp}         window ids + embedding (vocab shard, world reduce-scatter) + Engram L1 / L14 rows on device
@@ -8,7 +8,7 @@ pattern, hy4pf/serve/runtime.py:376-452):
   cp_e2g14{nb}_{cp}_{pc}    Engram L14 + the same group body (L14-19) + L20 compressor records (cmp1 / idx1) +
                             carry_own / carry_r2 (owner row picked in-graph: no .cpu() / gloo broadcast)
 
-Hand-over to the decoder (PREFILL_TAIL_DESIGN.md 3.2): h, pre (StepLayout(nb) rows), st_last on the host, carry_own
+Hand-over to the decoder: h, pre (StepLayout(nb) rows), st_last on the host, carry_own
 [K, 3, 1, 1024] fp32 (this rank's row or zeros) and, for today's tail in this tree, carry_r2 [K, 3, 1, 1024] (the
 owner's row, world-gathered in g14). K = 2 slots (batched finals: 2 members; a single final uses slot 0).
 
@@ -31,16 +31,16 @@ NOREUSE = os.environ.get("DSV41CP_ENC2_NOREUSE", "0") == "1"
 # compile 4 -> 1 variant). e2_trows [R] = t R + arange(R) (LY._my_rows_of_heads), e2_theads [16] = 16 t + arange(16)
 # (LY._heads_of_rows): index_select of the same rows / heads the static narrow takes. DSV41CP_ENC2_TINT=1: Python int t.
 TTENSOR = os.environ.get("DSV41CP_ENC2_TINT", "0") != "1"
-# e2_eq (12-08 19:22): with L20's compressor folded into cp_e2g14 the L20 records (cmp1 / idx1) were the ONLY stores
+# With L20's compressor folded into cp_e2g14 the L20 records (cmp1 / idx1) were the ONLY stores
 # not bitwise vs today at 16384 (L0-19 all bitwise). With the A1 NKI L20 pre (programs._l20_pre_nki: both GEMMs in
-# linear_kernel, norms in rmsnorm_rows_kernel; active whenever layer.FIX_ROWS) the folded L20 is bitwise (e2_eq2 20:26:
+# linear_kernel, norms in rmsnorm_rows_kernel; active whenever layer.FIX_ROWS) the folded L20 is bitwise (over
 # 7 prompts, every store, logits and small regions bitwise vs today) -> default folded (4 executions / 3 NEFFs).
 # DSV41CP_ENC2_L20IN=0: the records in today's own program cp_l20_{nb} (+1 launch; needed when FIX_ROWS is 0).
 L20IN = os.environ.get("DSV41CP_ENC2_L20IN", "1") == "1"
 GCHECK = os.environ.get("DSV41CP_ENC2_GCHECK", "0") == "1"
 # DSV41CP_ENC2_EGCHECK=1 (debug): the prologue also returns h0 / the two Engram row sets; the engine compares them with
 # today's host rows (engine._host_rows) bitwise on every rank (log ENC2_EGCHECK)
-EGCHECK_OVERRIDE = [None]  # tests: per call (setenv while the Neuron runtime thread calls getenv segfaults: e2_eq2 20:12)
+EGCHECK_OVERRIDE = [None]  # tests: per call (setenv while the Neuron runtime thread calls getenv segfaults)
 
 
 def egcheck_on() -> bool:
@@ -123,7 +123,7 @@ def carry_sel(nb: int, rank: int, members):
 def init(eng):
     """Device-resident prologue inputs (once): this rank's embed vocab rows, the Engram hash constants (dsv41gk
     engram_dev.gk_inputs) and table shards (64-way contiguous rows, +2.95 GiB), the per-group KV8 counters."""
-    import dsv41cp._gk.engram_dev as ED  # vendored (12-09): no dsv41gk needed on the node
+    import dsv41cp._gk.engram_dev as ED  # vendored: no dsv41gk needed on the node
 
     from dsv41pf.kernels import _wrap
     from dsv41cp.kernels.engram_pf import engram_decode_kernel, engram_rows_kernel

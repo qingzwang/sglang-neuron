@@ -686,7 +686,7 @@ def moe_kernel_variant(mode: int):
     return _VARIANTS[mode]
 
 
-# DSV41PF_BL_SPLIT=1 (12-09, PREFILL_TAIL_DESIGN 4.15 item 1(b)): block_list_kernel's tpti scatter writes E SEPARATE tensors
+# DSV41PF_BL_SPLIT=1: block_list_kernel's tpti scatter writes E SEPARATE tensors
 # (one per local expert) instead of one, so the E indirect scatters of a tile are not ordered behind each other by the
 # write-after-write tracking on the single tpti (measured: ~380 DMA_INDIRECT a core, each behind an EVENT_SEMAPHORE, 2.4 us
 # apart, 1.46 ms a layer at T = 16384); tpti = elementwise max over the E tensors (XLA).

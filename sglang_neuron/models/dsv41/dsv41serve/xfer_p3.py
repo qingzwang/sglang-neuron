@@ -1,5 +1,5 @@
-"""S5: the P3 push of the Hy4-layout prefill (S0 contract, PREFILL_LOG "S0 contract") into the GK decode's slot
-replicas. Owner: collectives agent.
+"""S5: the P3 push of the Hy4-layout prefill (S0 contract, the S0 store contract) into the GK decode's slot
+replicas.
 
 Prefill rank (c, t) = divmod(rank, 4) holds, for each 32-position block s with s % 16 == c (page k = s // 16, pool page
 table[k]):
@@ -9,7 +9,7 @@ table[k]):
   IDX1:                  all 32 rows (TP-replicated)          -> store rows table[k] * 32 + r       (32 x 256 B)
 (each IDX block is pushed by one TP replica, t == k % 4, as Hy4's placement).
 
-Decode slot q: ranks 4q .. 4q + 3, each a full replica (integration agent, S0): comp_r1 [CTX + 1, 512], idxk_r1
+Decode slot q: ranks 4q .. 4q + 3, each a full replica: comp_r1 [CTX + 1, 512], idxk_r1
 [CTX, 128], comp_r2 [3, CTX/2 + 1, 512], idxk_r2 [3, CTX/2, 128] at absolute positions (the null rows never written),
 win_cache [40, 136, 512] (p % 136), dwin_cache [3, 136, 512] (p % 128); carry_r2 + meta in dstage record q.
 
@@ -48,7 +48,7 @@ class Region:
     replicated: bool   # TP-replicated source: one replica (k % 4 == t) sends
 
 
-# FP8 KV records (docs/KV_FP8_DESIGN.md 6.1, frozen contract v1; golden codec tests/kvfp8_ref.py): DSV41_KV_FP8_PUSH =
+# FP8 KV records (frozen contract v1; golden codec tests/kvfp8_ref.py): DSV41_KV_FP8_PUSH =
 # comma list of the pieces pushed in the new records (default none = today's bf16 rows, unchanged):
 #   comp: CMP1 / CMP2_g rows of 576 B (512 code bytes + 32 bf16 per-16 scales)       (bf16: 1024 B)
 #   idx:  IDX1 / IDX2_g as pre-transposed tiles, one tile a page a rank: IDX1 32 keys = 4224 B, IDX2 16 keys = 2112 B
@@ -60,7 +60,7 @@ class Region:
 import os as _os
 
 FP8 = frozenset(p.strip() for p in _os.environ.get("DSV41_KV_FP8_PUSH", "").split(",") if p.strip())
-# FP8-KV Stage A (decode agent's proposal 12-07, docs/INTEGRATION_LOG.md 15:50): DSV41_XFER_FP8=1 on both sides pushes
+# FP8-KV Stage A: DSV41_XFER_FP8=1 on both sides pushes
 # comp / idx as FP8 records (contract v1.1) into the decode rank's uint8 staging buffer kv_stage at the absolute byte
 # offsets of dsv41gk.kvstage.stage_layout(ctx); the decode converts [R, P) into its bf16 caches at admit. The window /
 # dspark / carry pushes are unchanged. Meta KV_FMT = 1 (stage.META); a one-sided switch fails at bootstrap.
@@ -69,13 +69,13 @@ STAGED = frozenset({"comp", "idx"})  # pieces staged in kv_stage under XFER_FP8
 if XFER_FP8:
     FP8 = FP8 | STAGED
 KV_FMT = 1 if XFER_FP8 else 0
-# contract v2 window (coordinator 12-07, option (b)): under DSV41_XFER_FP8 the push carries NO WIN_L pages; rank 0 sends
+# contract v2 window: under DSV41_XFER_FP8 the push carries NO WIN_L pages; rank 0 sends
 # layers 0..19's last window rows from the final's bf16 win_head (prefill DSV41CP_WINHEAD=1, a small region like
 # win_tail) into the decode's win_cache ring, L20..39 from win_tail as today. ~80% fewer pushed store bytes, and the
 # push no longer depends on the WIN_L store format (P1: WIN_L in FP8).
 # DSV41_XFER_WINHEAD (default = DSV41_XFER_FP8, the behaviour above): 0 under DSV41_XFER_FP8=1 keeps the WIN_L page
 # push (bf16 rows, as cp_split8) beside the staged comp / idx records, for a prefill build without P1 / win_head
-# (cp_split9 with DSV41CP_KV8=ci and no DSV41CP_WINHEAD, docs/CP_SPLIT9_CONTRACT.md 3). Prefill-side only: the decode's
+# (cp_split9 with DSV41CP_KV8=ci and no DSV41CP_WINHEAD). Prefill-side only: the decode's
 # window ring gets the same bytes either way.
 WINHEAD = _os.environ.get("DSV41_XFER_WINHEAD", "1" if XFER_FP8 else "0") == "1"
 # The record geometry, table-driven: a contract amendment (e.g. the idx keys as 2-byte typed key PAIRS) is an edit of
@@ -396,7 +396,7 @@ _DUMPED = set()
 
 
 def _dump_push(rank, fr, room, entry, slot, small):
-    """DSV41CP_DUMP_PUSH=<dir> (diagnostic, integration agent; the pushed-rows oracle): for the first
+    """DSV41CP_DUMP_PUSH=<dir> (diagnostic; the pushed-rows oracle): for the first
     DSV41CP_DUMP_PUSH_N (8) rooms, each prefill rank saves what it pushes: per region (src items, dst items, the
     source item rows) of plan(), plus rank 0's small regions. File room<room>_slot<slot>_pr<rank>_P<P>_R<R>.pt.
     Compared with the decode's DSV41_DUMP_SLOT caches by tests/push_oracle.py (bitwise, positions [0, P))."""

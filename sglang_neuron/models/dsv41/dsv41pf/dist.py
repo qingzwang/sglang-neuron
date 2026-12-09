@@ -8,6 +8,8 @@ from __future__ import annotations
 import os
 import time
 
+from dsv41pf import paths as _paths
+
 TP = 4
 CP = 16
 WORLD = TP * CP
@@ -44,7 +46,7 @@ class Dist:
         torch.distributed world (an SGLang rank): only the compile caches are configured (setdefault, before the
         first compile) and the TP / CP / world groups are built (collective: every rank, same order). The NRT env
         (NEURON_RT_DBG_ENFORCE_RDH_*_HANDSHAKE=1, NEURON_RT_EXEC_TIMEOUT, ...) must then be in the launch env."""
-        cache = cache or os.environ.get("DSV41PF_CACHE", "/mnt/nvme/dsv41/prefill/cache")
+        cache = cache or _paths.env_path("DSV41PF_CACHE")
         if external:
             import torch
             import torch.distributed as dist
@@ -105,10 +107,10 @@ class Dist:
         # NO_MODULAR_SPLIT (--modular-flow-mac-threshold=1000000, as Hy4's prefill): the default threshold (10)
         # splits the graph into modules around every big op, which made the layer programs ~10x slower
         opts = (FP8_HLO_OPTION, NO_MODULAR_SPLIT) if os.environ.get("DSV41PF_MODULAR", "0") != "1" else (FP8_HLO_OPTION,)
-        # DSV41PF_NO_MODULE_REUSE=1 (12-09): neuronx-cc --layer-unroll-factor=0 ("Number of layers to be clustered into a
+        # DSV41PF_NO_MODULE_REUSE=1: neuronx-cc --layer-unroll-factor=0 ("Number of layers to be clustered into a
         # module (partition). Set this to zero to treat the entire graph as a single module."): no modular partition, so no
-        # de-duplicated module executes its collectives more than once per execution (the common factor of every stall:
-        # PREFILL_LOG 12-09 09:20). NOTE the NEFF cache key is the HLO hash only (torch_neuronx compile._content_key), so
+        # de-duplicated module executes its collectives more than once per execution (the common factor of every
+        # encoder stall seen). NOTE the NEFF cache key is the HLO hash only (torch_neuronx compile._content_key), so
         # this flag needs its own NEFF / HLO cache dirs.
         if os.environ.get("DSV41PF_NO_MODULE_REUSE", "1") == "1":
             args = args + ["--layer-unroll-factor=0"]

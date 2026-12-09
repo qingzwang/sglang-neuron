@@ -1,4 +1,4 @@
-"""FP8 KV contract v2 (12-07): the final hands off the window KV rows of layers 0-19 at positions P-136 .. P-1 (the decode
+"""FP8 KV contract v2: the final hands off the window KV rows of layers 0-19 at positions P-136 .. P-1 (the decode
 ring's L0-19 rows) as a small region "win_head" [20, 136, 512] bf16 (rank 0), read from this call's stores by one small
 program after the encoder (each position lives on one (CP, TP) rank: <= 8 of the 136 a rank) + a world all-gather, so the
 push no longer reads WIN_L pages (and P1's FP8 WIN_L stays off the decode path). Behind DSV41CP_WINHEAD=1.
@@ -14,7 +14,7 @@ from dsv41cp import kv8
 from dsv41cp import layout as L
 
 ON = os.environ.get("DSV41CP_WINHEAD", "1") == "1"
-# 12-08: build the inputs and their H2D at the start of the final (before the encoder launches). Late, the H2D after
+# build the inputs and their H2D at the start of the final (before the encoder launches). Late, the H2D after
 # the tail's launches waits for the device queue to drain (LAUNCHT: ~140 ms host stall, ~45-50 ms a 105K final).
 EARLY = os.environ.get("DSV41CP_WINHEAD_EARLY", "1") == "1"
 N, K = 136, 8  # rows handed off; rows a rank holds at most (136 consecutive positions touch <= 1 block a CP index)

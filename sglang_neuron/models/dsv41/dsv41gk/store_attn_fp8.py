@@ -1,14 +1,16 @@
-"""store_attn_fp8.py: DSV41_ATTN_FP8 store variant (lead 12-06 item B): this rank-position's attention projections
+"""store_attn_fp8.py: DSV41_ATTN_FP8 store variant: this rank-position's attention projections
 w1 / wq_b / wo_a / wo_b as e4m3 (NeuronCore float8_e4m3, max 240) codes with one power-of-two scale per OUTPUT
 column (the last axis of the k-major [layers, 2 programs, 128, K/128, N] layout), from the bf16 store (which is the
 checkpoint's 32x32-block FP8 dequantized exactly). A column's block exponents fit in e4m3's range except for tiny
 values below the column's subnormal floor, which flush to 0 (counted). The kernel computes x @ codes on the PE (fp8
 moving, bf16 stationary) and multiplies by the column scale (a power of two: exact) at the PSUM evacuation, i.e. the
 same value as today wherever no weight was flushed.
-usage: python -m dsv41gk.store_attn_fp8 [--store /mnt/nvme/dsv41/store]   -> <store>/attn_fp8/q{0..3}/{n}.npy, {n}_s.npy"""
+usage: python -m dsv41gk.store_attn_fp8 [--store <dir>, default $DSV41_STORE]   -> <store>/attn_fp8/q{0..3}/{n}.npy, {n}_s.npy"""
 import argparse, json, os
 import numpy as np
 import ml_dtypes
+
+from dsv41gk import paths as _paths
 
 NAMES = ("w1", "wq_b", "wo_a", "wo_b")
 E4 = ml_dtypes.float8_e4m3  # IEEE-style e4m3: max 240, subnormals down to 2^-9 (the PE's float8_e4m3)
@@ -32,8 +34,9 @@ def convert(w_bf16: np.ndarray):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--store", default="/mnt/nvme/dsv41/store")
+    ap.add_argument("--store", default=None)
     a = ap.parse_args()
+    a.store = a.store or _paths.store()
     man = json.load(open(f"{a.store}/attn/manifest.json"))
     out_man, stats = {}, {}
     for q in range(4):

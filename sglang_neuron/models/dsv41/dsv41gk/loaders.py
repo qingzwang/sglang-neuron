@@ -7,7 +7,9 @@ import json
 import os
 import sys
 
-STORE = os.environ.get("DSV41_STORE", "/mnt/nvme/dsv41/store")
+from dsv41gk import paths as _paths
+
+STORE = _paths.store()
 RANKS, ROWS, H = 64, 8, 5120
 
 
@@ -20,7 +22,7 @@ def groups():
 def load_static(rank: int, ctx: int, layers: int):
     import numpy as np
     import torch
-    sys.path.insert(0, os.environ.get("DSV41_SRC", "/mnt/nvme/dsv41/src"))
+    sys.path.insert(0, os.environ.get("DSV41_SRC") or os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     from dsv41gk import store_moe
 
     man = json.load(open(f"{STORE}/attn/manifest.json"))

@@ -54,7 +54,6 @@ COMMON=(--tp-size 64 --ep-size 64 --page-size $PAGE --context-length $((CTX - 51
 if [ "$ROLE" = prefill ]; then
   R=$PF_ROOT
   pd_require DSV41CP_ENGRAM_TOKEN_MAP DSV41PF_WCACHE || exit 1
-  export DSV41_MODEL=$MODEL_DIR  # dsv41pf.weights reads the checkpoint from DSV41_MODEL
   export PYTHONPATH=$NIXL_OVERLAY:$PYTHONPATH; unset NIXL_PLUGIN_DIR  # sglang-neuron imports nixl with any backend
   # SGLang renders DeepSeek-V4.1 chats with DeepSeek's reference encoder (deepseek-recipe, pip-installed into this
   # overlay: pip install --no-deps --target $R/env/recipe_pkg deepseek-recipe)
@@ -95,7 +94,6 @@ if [ "$ROLE" = prefill ]; then
 fi
 # decode: the GK's compiled programs in this checkout's own cache (DSV41_CACHE); GK_CACHE_SRC: a cache to hard-link in
 D=$DEC_ROOT
-pd_require DSV41_STORE || exit 1
 export DSV41_CACHE=${DSV41_CACHE:-$D/cache/serve_clean}
 for d in neff hlo nki; do mkdir -p $DSV41_CACHE/$d; [ -n "${GK_CACHE_SRC:-}" ] && [ -d $GK_CACHE_SRC/$d ] && cp -aln $GK_CACHE_SRC/$d/. $DSV41_CACHE/$d/ 2>/dev/null; done
 rm -f $DSV41_CACHE/neff/KERNEL_SOURCES $DSV41_CACHE/hlo/KERNEL_SOURCES
@@ -103,7 +101,6 @@ export TORCH_NEURONX_NEFF_CACHE_DIR=$DSV41_CACHE/neff TORCH_NEURONX_HLO_CACHE_DI
 for d in neff hlo; do python -m sglang_neuron.backend.compile_cache stamp $DSV41_CACHE/$d > /dev/null || exit 1; done
 unset NEURON_CC_FLAGS  # the plugin refuses it in the launch environment; the GK holds its own flags while it compiles
 export PYTHONPATH=$NIXL_OVERLAY:$PYTHONPATH:${RECIPE_PKG:-$D/env/recipe_pkg}; unset NIXL_PLUGIN_DIR
-export DSV41_STORE
 export DSV41_SYNTHETIC_AL=${DSV41_SYNTHETIC_AL:-0}
 CT=${CHAT_TEMPLATE:-$D/hf/chat_template.jinja}
 mkdir -p $D/logs; cd $D

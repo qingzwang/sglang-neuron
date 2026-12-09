@@ -107,7 +107,7 @@ HEAD_DIM = 128
 QUERY_ROW_WIDTH = NUM_HEADS * HEAD_DIM
 # DSV41PF_INDEXER_RERANK=1 (default): the kernel returns the BF16 top-2048 CANDIDATES (the GLM original's K) and the
 # wrapper (kernels.indexer_fn) re-ranks them exactly in FP32 to the top-512, ties by the lowest key position (nisa.topk
-# ranks BF16 only); =0: the kernel's own BF16 top-512 (layout-dependent among BF16 ties; 12-04 study)
+# ranks BF16 only); =0: the kernel's own BF16 top-512 (layout-dependent among BF16 ties; study)
 TOP_K = 2048 if __import__("os").environ.get("DSV41PF_INDEXER_RERANK", "1") == "1" else 512
 KEY_TILE_SIZE = 4096
 KEY_TILE_SHIFT = 12

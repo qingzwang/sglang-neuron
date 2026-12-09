@@ -278,7 +278,7 @@ def kv_convert_all_test(kv_stage, comp_r1, comp_r2, idxk_r1, idxk_r2, lohi, cap)
     return kv_convert_all(kv_stage, comp_r1, comp_r2, idxk_r1, idxk_r2, lohi, cap)
 
 
-# ---- prefill wrappers (12-07, prefill agent): the decode agent's device-proven converters (v3, 5/5 bitwise) as in-place
+# ---- prefill wrappers: the decode GK's device-proven converters (v3, 5/5 bitwise) as in-place
 # torch ops for the prefill readers (records of the selected local rows -> bf16 rows before today's gathers) ----------
 _W = {}
 

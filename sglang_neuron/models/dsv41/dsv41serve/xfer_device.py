@@ -1,5 +1,5 @@
 """M2 (draft): the device push of the DSv4.1 PD hand-off, prefill device hand-off buffers -> the GK decode's resident
-caches, over NIXL LIBFABRIC (VRAM -> VRAM; the small host regions VRAM -> DRAM). Owner: collectives agent.
+caches, over NIXL LIBFABRIC (VRAM -> VRAM; the small host regions VRAM -> DRAM).
 
 Geometry (this module's pure part, CPU-tested by tests/nixl_device_plan.py):
 - Prefill rank k (of 64) holds, after the request's final call, eng.handoff_regions(key) = {name: (slot index,
@@ -62,7 +62,7 @@ def small_spans(src: dict, dst: dict, host: dict, P: int) -> list:
     """Prefill rank 0's small regions into one decode rank of the slot: win whole (same p % 136 ring); the DSpark window
     of the last min(P, 128) positions, p % 136 -> p % 128, row by row for each of its 3 layers; carry_r2 (+ meta) into
     the slot's host record (host = {name: address}, written once, by the push to the slot's first rank). main_hidden
-    is not sent: the GK's first step after admission runs without drafts (integration agent)."""
+    is not sent: the GK's first step after admission runs without drafts."""
     out = [Span(src["win"], dst["win_cache"], 40 * W136 * 512 * BF16, "vram")]
     row = 512 * BF16
     for j in range(3):

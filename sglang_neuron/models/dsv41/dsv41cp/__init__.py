@@ -1,4 +1,4 @@
-# tree guard (12-07): a test launched for tree BS_TREE must import this package from that tree (a hard-coded
+# tree guard: a test launched for tree BS_TREE must import this package from that tree (a hard-coded
 # sys.path to the master tree silently ran master code in two profile runs)
 import os as _os
 

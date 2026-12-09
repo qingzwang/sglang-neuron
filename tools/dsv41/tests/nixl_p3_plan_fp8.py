@@ -1,4 +1,4 @@
-"""CPU check of the xfer_p3 placement in the FP8 KV records (docs/KV_FP8_DESIGN.md 6.1; DSV41_KV_FP8_PUSH pieces), with
+"""CPU check of the xfer_p3 placement in the FP8 KV records (DSV41_KV_FP8_PUSH pieces), with
 mock record bytes: the 64 prefill ranks' stores are filled as the FP8 writers would (comp / win: the bf16 rows' slots
 with 576 / 528 B rows; idx: one pre-transposed tile a page a rank, IDX1 32 keys = 4224 B, IDX2 16 keys = 2112 B, the
 tile of block s = 16 k + c at pool page table[k]); every rank's plan is applied as whole-item byte copies into a decode

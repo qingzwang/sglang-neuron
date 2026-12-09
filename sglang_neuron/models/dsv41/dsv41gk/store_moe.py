@@ -37,7 +37,9 @@ from pathlib import Path
 import ml_dtypes
 import numpy as np
 
-MODEL = "/mnt/nvme/models/DeepSeek-V4.1-Flash"
+from dsv41gk import paths as _paths
+
+MODEL = _paths.model_dir()
 H, E, I, TOPK, RANKS = 5120, 384, 2304, 6, 64
 E_L = E // RANKS
 E4 = ml_dtypes.float8_e4m3  # trn2 (legacy) E4M3, max 240

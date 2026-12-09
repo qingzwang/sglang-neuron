@@ -1,5 +1,5 @@
 """ENC2 prologue: the prefill's Engram rows on device (NKI), from the decode GK's device Engram
-(/mnt/nvme/dsv41/src/dsv41gk/engram_kernel.py, read-only: hash_columns / gather_masked / decode_rows copied here with
+(dsv41gk/engram_kernel.py: hash_columns / gather_masked / decode_rows copied here with
 the per-call constant loads hoisted out of the row-tile loop and the tiles' SBUF buffers allocated once).
 
 engram_rows_kernel(win [nb, 4] i32, limb0, limb1, cc, pc, oc, ic, sfirst, sheld, wt0, st0, wt1, st1)

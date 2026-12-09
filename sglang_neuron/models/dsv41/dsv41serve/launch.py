@@ -1,7 +1,7 @@
 """DeepSeek-V4.1-Flash's launch rules (catalog.ModelSpec.launch_hooks of "DeepseekV41ForCausalLM"). Imports stay inside
 the functions: the launching process reads this module first.
 
-The checkpoint is served as-is (/mnt/nvme/models/DeepSeek-V4.1-Flash): SGLang's DeepseekV41Config normalizes its
+The checkpoint is served as-is ($MODEL_DIR): SGLang's DeepseekV41Config normalizes its
 architecture to DeepseekV4ForCausalLM (configs/deepseek_v41.py) and would take its DeepSeek-V4 path (DSA attention,
 hybrid SWA window pools, the vision tower). On Neuron the model package owns all of it:
 - text only: the checkpoint carries a 32-layer vision tower the GK / prefill engines do not serve; a launch that names

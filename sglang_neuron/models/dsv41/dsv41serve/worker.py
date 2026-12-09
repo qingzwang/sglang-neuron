@@ -183,7 +183,7 @@ class Engine:
         # until SGLang concludes that rid's transfer (Success, or a failed one released: not held, or its held
         # release DecodeTransferQueue._do_release; all agreed on every rank: handoff.py hooks ->
         # transfers_concluded / rid_released) or DSV41_QUARANTINE_S passes (decode(): rows_from forced 0, ERROR).
-        # Keyed by rid: SGLang's bootstrap_room is not set yet at plan time (hc22: room None in every drop line)
+        # Keyed by rid: SGLang's bootstrap_room is not set yet at plan time (room None in every drop line)
         self.quarantine = {}
         self.concluded = {}  # rid -> (clock, how): transfers SGLang concluded with no write left to land (bounded)
         global _ENGINE

@@ -1,4 +1,4 @@
-"""A1 (DSV41CP_SMALL_FINAL=1 + DSV41CP_SMALL_EG256=1, 12-08): row-count-independent NKI versions of the two residual-row
+"""A1 (DSV41CP_SMALL_FINAL=1 + DSV41CP_SMALL_EG256=1): row-count-independent NKI versions of the two residual-row
 XLA computations whose compiled reduction order depends on the program's row count even when the rows are padded to
 the 16384 program's 256 (tests_cp/a1_bir_cmp.py on the captured BIR: in the padded 4096 programs the Engram means /
 dot-sums lower to PE Matmult reductions, in the 16384 programs to TensorReduce + TongaReduceMacro; the rerank

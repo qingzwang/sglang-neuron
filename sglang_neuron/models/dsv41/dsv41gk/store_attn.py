@@ -28,7 +28,9 @@ from pathlib import Path
 import numpy as np
 import torch
 
-MODEL = "/mnt/nvme/models/DeepSeek-V4.1-Flash"
+from dsv41gk import paths as _paths
+
+MODEL = _paths.model_dir()
 H, LANES, NL = 5120, 8, 40
 KV_SOURCES_R2 = (2, 8, 14)
 OWNERS = (2, 8, 14, 20)

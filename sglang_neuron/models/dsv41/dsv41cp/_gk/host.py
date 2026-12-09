@@ -12,7 +12,9 @@ import sys
 import numpy as np
 import torch
 
-MODEL = "/mnt/nvme/models/DeepSeek-V4.1-Flash"
+from dsv41cp import paths as _paths
+
+MODEL = _paths.model_dir()
 H = 5120
 ROWS = 8
 WIN = 136
@@ -44,7 +46,7 @@ def st_memmap(name: str):
 
 # ---------------- RoPE tables (model.py precompute_freqs_cis, numpy fp64 -> fp32 cos/sin) ----------------
 def _freqs(compress: bool):
-    cfg = json.load(open("/mnt/nvme/dsv41/hf/inference/config.json"))
+    cfg = json.load(open(_paths.hf_inference() + "/config.json"))
     dim = 64
     base = cfg["compress_rope_theta"] if compress else cfg["rope_theta"]
     freqs = 1.0 / (base ** (torch.arange(0, dim, 2, dtype=torch.float32) / dim))
@@ -207,15 +209,15 @@ class SlotHash:
     """Per-slot engram n-gram hashing (model.py NgramHashState, batch 1, CPU)."""
 
     def __init__(self, max_seq_len: int, tokenizer=None):
-        sys.path.insert(0, "/mnt/nvme/dsv41/hf/inference")
-        sys.path.insert(0, "/mnt/nvme/dsv41/ref")
+        sys.path.insert(0, _paths.hf_inference())
+        sys.path.insert(0, _paths.ref_dir())
         import engram as E
         import model as M
         from transformers import AutoTokenizer
-        cfg = json.load(open("/mnt/nvme/dsv41/hf/inference/config.json"))
+        cfg = json.load(open(_paths.hf_inference() + "/config.json"))
         cfg.update(max_batch_size=1, max_seq_len=max_seq_len, vision_n_layers=0)
         args = M.ModelArgs(**cfg)
-        cache = "/mnt/nvme/dsv41/store/engram_token_map.npy"
+        cache = _paths.store() + "/engram_token_map.npy"
         import os
         if os.path.exists(cache):  # the compressed token map takes ~1 min to build; build once, share
             tm = np.load(cache)
