@@ -210,17 +210,60 @@ Prefill engine cp_split11, release configuration, 1M context (cp_split10 in pare
 | HBM | ~21.5 GiB a physical core (total; tensors peak ~21.9-22.0), cp_split10's level |
 | first start into an empty compile cache (the 16-prompt run's 32 programs) | ~862 s compile + first run, against ~610 s loading from a warm cache |
 
-### PD pair: this checkout (to be filled in)
+### PD pair: this checkout (2026-12-09)
 
-> PLACEHOLDER. The PD results of the clean checkout (`verify/PD_RETEST.md`: start proof, probes, dense colds, evals
-> GSM8K / MMLU-Pro / AIME greedy + x8, AgentX c16 in InferenceX format) are not in yet. They will replace this block:
-> rev, date, the tables below with a "this checkout" column.
+Checkout rev `81349cf` (accuracy runs on the install of `91ab9b4`; the model code is identical in both, the
+difference is scripts). One prefill node and one decode node, 64 ranks each (16 chips x 4 cores); prefill TP4 x CP16,
+decode giga kernel with 16 slots, 1M context. Scripts as committed, no switch passed.
+
+Install and start:
+
+| | |
+|---|---|
+| install | `verify/install_clean.sh` on both nodes, 178 manifest files verified; package hashes dsv41cp `eb3fae31`, dsv41pf `a209ffb3`, dsv41gk `f0364b81`, dsv41serve `b7597125` |
+| first start, empty compile caches | 22.5 min: the prefill compiles 87 programs (warm-up 1188 s), the decode kernels take 196 s; 6 more prefill programs compile at the first use of new shapes |
+| warm start | 12 min (prefill warm-up 495 s), 0 new programs |
+| HBM | ~21.5 GiB a core |
+| runtime timeout | `NEURON_RT_EXEC_TIMEOUT=120`, set by `pd/serve_pd.sh` |
+
+Equality with the release working tree: 16 fixed probe prompts answered with identical output texts (16/16) by this
+pair and by a pair started from the release working tree; on one node the 16 gate prompts are bitwise and the
+boundary suite is 24/24 (above).
+
+Stability: 150/150 back-to-back ~100K-token cold requests (p50 4.09 s); one ~1M-token cold request and its cached next
+turn (prefill final call 1.027 s / 0.515 s); no runtime hang report and no prefill restart during the evals and the
+AgentX hour.
+
+Accuracy (real acceptance; the method and datasets of the earlier releases):
+
+| | this checkout | previous release (cp_split10 + cand_1208) |
+|---|---|---|
+| GSM8K | 97.04 | 96.89 |
+| MMLU-Pro | 85.40 | 85.70 |
+| AIME 2025 greedy | 56.67 and 66.67 (two runs on the same pair) | 66.67 |
+| AIME x8 at T 0.9 | 70.00 / 72.50 / 75.00, pooled 72.50 | pooled 72.64 |
+
+The two greedy AIME runs differ because a greedy output is a function of the decode slot a request lands in, so long
+generations vary from run to run at concurrency 16: 3 of the 30 items changed outcome, while short generations were
+text-identical. The difference on AIME x8 against the previous release is -0.14 (problem-bootstrap 95% CI
+[-2.92, +2.78]).
+
+AgentX, concurrency 16, 1 h, golden acceptance length 3.51, 0 errors in 1668 requests (InferenceX aggregated result):
+
+| | this checkout |
+|---|---|
+| TTFT mean / p50 / p90 / p95 | 1.252 / 1.113 / 2.192 / 2.899 s |
+| full-response interactivity p50 / p90 | 56.29 / 48.78 tok/s/user |
+| TPOT p50 / p90 | 17.8 / 20.5 ms |
+| output throughput | 455.5 tok/s |
+| total throughput per accelerator | 1855 tok/s (32 accelerators counted) |
+| prefill final call, cached turns of <= 2048 new tokens, p50 / p90 | 0.276 / 0.325 s |
+| decode step | 56.9 ms |
 
 ### PD pair: the releases
 
-cp_split11's PD acceptance run (evals + AgentX) had not been made when this was written; it is
-bitwise to cp_split10 on the 16 gate prompts, so the accuracy below is the expectation and the TTFT / final floor
-should be slightly better:
+The previous release as measured on the pair, and what was expected of cp_split11 before the run above (it is
+bitwise to cp_split10 on the 16 gate prompts):
 
 | | cp_split10 + cand_1208 (measured) | cp_split11 + cand_1208 |
 |---|---|---|
@@ -265,3 +308,9 @@ should be slightly better:
   program is about 35% larger, e.g. ~12-14 MB against ~9-10.6 MB). Byte differences between NEFFs of the same cache
   key are NOT evidence: NEFFs carry non-deterministic metadata.
 - AgentX c32 was not measured on this release (a c32 point on an earlier build was prefill-bound).
+- TTFT is dominated by re-tokenising the full prompt on every turn in a single tokenizer process (~2 ms per 1K
+  tokens; p50 ~0.26 s, p90 ~1.3 s at the AgentX workload), not by prefill compute (final call p50 0.276 s).
+- A restart costs ~8-12 min of warm-up (prefill 495 s with every program cached); a first start from empty compile
+  caches 22.5 min.
+- AIME greedy at n = 30 is not a usable acceptance statistic: at concurrency 16 two runs of one pair gave 56.67 and
+  66.67 (the greedy output depends on the decode slot). Accuracy is judged on GSM8K, MMLU-Pro and AIME x8 pooled.
