@@ -15,7 +15,7 @@ Records (bytes a row):
         (FROZEN CONTRACT v1: codes are e4m3fn bit patterns everywhere; trn2 e4m3 shares them
         for |v| < 256, so comp / idx codes are castable as they are)
 usage: python kvfp8_ref.py [dump.pt ...]   (DSV41_DUMP_SLOT dumps; default: prefill/runs/gkdump/*.pt)"""
-import glob, sys
+import glob, os, sys
 
 import ml_dtypes
 import numpy as np
@@ -118,7 +118,7 @@ def roundtrip(name, t):
 
 
 if __name__ == "__main__":
-    fs = sys.argv[1:] or sorted(glob.glob("/mnt/nvme/dsv41/prefill/runs/gkdump/slot*_r*_*_P*.pt"))
+    fs = sys.argv[1:] or sorted(glob.glob(os.path.join(os.environ["DSV41_TESTDATA"], "gkdump", "slot*_r*_*_P*.pt")))
     allok = True
     for f in fs:
         d = torch.load(f)

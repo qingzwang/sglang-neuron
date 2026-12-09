@@ -2,11 +2,11 @@
 line each (tag, P, cached, out, s).
   dump:  short (P < 136), odd ~5K, 100K cold + its next turn (reuse), 300K cold, ~1M cold (push-oracle rooms).
   dense: ~1M cold + its cached next turn, then 40 distinct cold ~100K prompts back to back (the dense-cold stall check)."""
-import argparse, http.client, json, random, time
+import argparse, http.client, json, os, random, time
 ap = argparse.ArgumentParser(); ap.add_argument("--url", default="http://127.0.0.1:8000"); ap.add_argument("--mode", required=True)
 ap.add_argument("--n", type=int, default=40); a = ap.parse_args()
 host, port = a.url.split("//")[1].split(":")
-corpus = open("/mnt/nvme/dsv41/tests/agx_corpus.txt").read(); CPT = 3.6; rng = random.Random(int(time.time()))
+corpus = open(os.path.join(os.environ["DSV41_TESTDATA"], "agx_corpus.txt")).read(); CPT = 3.6; rng = random.Random(int(time.time()))
 
 
 def ask(msgs, n=16):

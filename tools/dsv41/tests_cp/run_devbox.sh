@@ -7,15 +7,15 @@
 # Site settings, all required (pd.env or the environment; no built-in paths): NEURON_ENV, SGLANG_SRC, HY4PF_SRC, PF_ROOT
 # as node_env.sh; DEVPF: the run directory (its cache/ is this checkout's own compile cache: an empty one compiles
 # every program first, ~14 min for the 16-prompt run against ~10 min warm); DSV41PF_WCACHE: the engine's weight cache
-# (node-local, weight-derived); MODEL_DIR, DSV41_STORE, DSV41_HF_INFERENCE, DSV41_REF (node_env.sh). The Engram token
+# (node-local, weight-derived); DSV41_TESTDATA: the directory with long.txt and refout/ (README); MODEL_DIR, DSV41_STORE, DSV41_HF_INFERENCE, DSV41_REF (node_env.sh). The Engram token
 # map is $DSV41CP_ENGRAM_TOKEN_MAP when set, else $DSV41_STORE/engram_token_map.npy.
 # The NeuronCores must be free: the script waits while a process holds /dev/neuron*, at most HOLDERS_WAIT_S seconds
 # (default 3600), then fails and names the holders. HOLDERS_IGNORE="pid pid ...": unrelated idle processes that keep
 # cores open and are not to be waited for.
 T=${1:?tag}; SCRIPT=${2:?script and args}; shift 2
 HERE=$(cd "$(dirname "$0")" && pwd)
-source $HERE/../pd/node_env.sh prefill && pd_require DEVPF DSV41PF_WCACHE MODEL_DIR || exit 1
-export DSV41PF_WCACHE
+source $HERE/../pd/node_env.sh prefill && pd_require DEVPF DSV41PF_WCACHE MODEL_DIR DSV41_TESTDATA || exit 1
+export DSV41PF_WCACHE DEVPF DSV41_TESTDATA
 P=$DEVPF; R=$P/runs; mkdir -p $R $P/tmp $P/cache/{neff,hlo,nki,neff_local}; rm -f $R/$T.done
 cd $HERE/..
 export BS_TREE=$DSV41_REPO/sglang_neuron/models/dsv41

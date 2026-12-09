@@ -11,7 +11,7 @@ sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.dirname(_
 os.environ["DSV41CP_STUB"] = "0"
 ap = argparse.ArgumentParser()
 ap.add_argument("--names", default="fr,code,qa,r301,r1501,agx20k")
-ap.add_argument("--ref-dir", default="/mnt/nvme/dsv41/prefill/refout/full")
+ap.add_argument("--ref-dir", default=os.path.join(os.environ.get("DSV41_TESTDATA", ""), "refout/full"))
 ap.add_argument("--repeat", type=int, default=2)
 ap.add_argument("--tail", default="0", help="reference tail variant: 0 = exact, 128 = bounded replay (refout/full/*_t128.pt)")
 a = ap.parse_args()

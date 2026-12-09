@@ -9,8 +9,8 @@
 #   cold      prof_prefill.py, a cold 105K prefill (~3.6 s)
 #   stress    stress_cold.py, N=300 dense ~100K colds: EXIT=0 and no runtime hang report
 # DEVPF, HOLDERS_IGNORE, HOLDERS_WAIT_S and the site paths: run_devbox.sh's header (pd.env).
-# Node-local inputs, not in the repo: the gate prompts and reference outputs under --ref-dir (dev_full.py's default
-# /mnt/nvme/dsv41/prefill/refout/full, weight-derived) and the long test text /mnt/nvme/dsv41/prefill/ref/long.txt.
+# Node-local inputs, not in the repo, under $DSV41_TESTDATA (pd.env): long.txt (the long test text) and refout/full
+# (the gate prompts' reference outputs, weight-derived: made on the node by ref/ref_pf.py; tools/dsv41/README.md).
 HERE=$(cd "$(dirname "$0")" && pwd); RUN=$HERE/run_devbox.sh
 source $HERE/../pd/load_env.sh && pd_require DEVPF || exit 1
 P=$DEVPF; R=$P/runs; mkdir -p $R

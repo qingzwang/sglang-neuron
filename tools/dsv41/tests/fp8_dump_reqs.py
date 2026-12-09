@@ -2,10 +2,10 @@
 DSV41_DUMP_SLOT on): serial greedy 16-token requests, each cold except the reuse turn:
   short P ~100 (< 136: a partial window ring), odd P ~5001, ~100K, the ~100K session's next turn (rows_from > 0 on the
   decode: reuse), ~300K. One JSON line each (tag, P, cached, out, s)."""
-import argparse, http.client, json, random, time
+import argparse, http.client, json, os, random, time
 ap = argparse.ArgumentParser(); ap.add_argument("--url", default="http://127.0.0.1:8000"); a = ap.parse_args()
 host, port = a.url.split("//")[1].split(":")
-corpus = open("/mnt/nvme/dsv41/tests/agx_corpus.txt").read(); CPT = 3.6; rng = random.Random(int(time.time()))
+corpus = open(os.path.join(os.environ["DSV41_TESTDATA"], "agx_corpus.txt")).read(); CPT = 3.6; rng = random.Random(int(time.time()))
 
 
 def ask(msgs, n=16):

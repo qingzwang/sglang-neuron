@@ -17,7 +17,7 @@ sys.path.insert(0, os.environ.get("BS_TREE", __import__("os").path.dirname(__imp
 os.environ["DSV41CP_STUB"] = "0"
 if os.environ.get("INSPECT_RANK0") == "1" and os.environ.get("RANK") == "0":  # device profile of rank 0's executions
     os.environ.update(NEURON_RT_INSPECT_ENABLE="1", NEURON_RT_INSPECT_DEVICE_PROFILE="1", NEURON_RT_INSPECT_SYSTEM_PROFILE="0",
-                      NEURON_RT_INSPECT_OUTPUT_DIR=os.environ.get("INSPECT_DIR", "/mnt/nvme/dsv41/prefill/runs/inspect0"))
+                      NEURON_RT_INSPECT_OUTPUT_DIR=os.environ.get("INSPECT_DIR") or os.path.join(os.environ["DEVPF"], "runs", "inspect0"))
 if os.environ.get("EMUL_PD") == "1":  # the PD prefill's placement: NUMA-node CPU set per rank, 2 torch intra-op threads
     _r = int(os.environ.get("LOCAL_RANK", os.environ.get("RANK", "0")))
     os.sched_setaffinity(0, set(list(range(0, 48)) + list(range(96, 144))) if _r < 32 else
@@ -35,8 +35,8 @@ try:
     from dsv41cp import layout as L
     from dsv41cp.engine import PrefillEngineCP
 
-    tok = AutoTokenizer.from_pretrained("/mnt/nvme/models/DeepSeek-V4.1-Flash")
-    base = tok.encode(open("/mnt/nvme/dsv41/prefill/ref/long.txt").read(), add_special_tokens=False)
+    tok = AutoTokenizer.from_pretrained(os.environ["MODEL_DIR"])
+    base = tok.encode(open(os.path.join(os.environ["DSV41_TESTDATA"], "long.txt")).read(), add_special_tokens=False)
     if os.environ.get("PROF_TAIL_N"):  # TIMING ONLY: a different tail step size (new tail program shapes)
         import dsv41cp.tail as _T
         L.TAIL_N = _T.TAIL_N = int(os.environ["PROF_TAIL_N"])

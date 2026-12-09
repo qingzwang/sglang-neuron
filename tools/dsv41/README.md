@@ -26,8 +26,8 @@ What was kept, dropped and measured: [OPTIMIZATION_LOG.md](OPTIMIZATION_LOG.md).
 | `tests/` | CPU unit tests of the hand-off plans and host glue; PD request generators and checks (`pd_requests.py`, `check_probes.py`, `pd_soak.py`, `push_oracle.py`), the FP8 record codec reference (`kvfp8_ref.py`) |
 | `evals/` | GSM8K / MMLU-Pro / AIME through the PD front end (`evals_pd.sh`) and the comparison tools |
 | `agentx/` | AgentX point at c16 (`agx_run.sh`), the InferenceX-format report (`agx_ix.py`), TTFT split (`req_split.py`) |
-| `verify/` | install a clean checkout into a fresh directory, file manifest, host checks, the release-defaults check |
-| `ref/kernel.py` | pure-torch drop-in for the checkpoint's `inference/kernel.py` (the engines' host reference code imports it) |
+| `verify/` | install a clean checkout into a fresh directory, file manifest, host checks, the release-defaults check, `PD_RETEST.md` (deploying and re-testing a clean checkout on the pair) |
+| `ref/` | `kernel.py`: pure-torch drop-in for the checkpoint's `inference/kernel.py` (the engines' host reference code imports it); `ref_pf.py`: the CPU reference of the prefill hand-off that makes the gate prompts' reference outputs |
 
 ## Prerequisites (not in this repository)
 
@@ -35,7 +35,7 @@ Nothing weight-derived is in the repository or may be copied off a node: stores,
 reference activations and compile caches are built on each node.
 
 - Two trn2.48xlarge in one placement with EFA between them (16 EFA interfaces each; `tools/hy4/pd/MANUAL.md` describes
-  the instance and EFA setup, which is the same), instance store at `/mnt/nvme`. Host `vm.max_map_count` well above
+  the instance and EFA setup, which is the same), instance store mounted at the same path on both nodes. Host `vm.max_map_count` well above
   65530 on the prefill node (glibc mmap thresholds), root for the C-state switch in `serve_pd.sh`.
 - The Neuron SDK venv with torch-neuronx 2.14 and NKI 0.7, and an environment script that puts it on `PATH` and sets
   `SGLANG_PLATFORM=neuron` (`NEURON_ENV`).
@@ -66,9 +66,23 @@ reference activations and compile caches are built on each node.
   from `pd.env`; the CPU unit tests under `tests/` need none. Read when used, not at import: `DSV41_REF`,
   `DSV41PF_CACHE`, `DSV41PF_WCACHE`, `DSV41_PF_HANG_DIR`, `DSV41_PF_REPLAY_DIR` (`serve_pd.sh` sets the last three
   and the caches), `DSV41PF_TAIL_DUMP` (a debug dump, only with `DSV41PF_TAIL_CHECK`).
-- For the tests: the eval data (`EVALDATA`), the AgentX harness with its pinned InferenceX client (`AGENTX_BENCH`), a
-  long test text at `/mnt/nvme/dsv41/prefill/ref/long.txt` and the gate prompts' reference outputs
-  (`tests_cp/dev_full.py --ref-dir`; weight-derived, node-local).
+- For the tests: the eval data (`EVALDATA`), the AgentX harness with its pinned InferenceX client (`AGENTX_BENCH`),
+  and the test data directory `DSV41_TESTDATA` (node-local, not in the repository), holding:
+  - `long.txt`: the long test text the one-node tests cut their prompts from (boundary suite, finals, colds, stress).
+    The release gates used a 408 KB file assembled from the checkpoint repository's own documentation and source text
+    (its model card first); the tests repeat the text to reach the prompt length they need, so any text of some
+    hundred KB serves. A different file gives self-consistent gates; a bitwise comparison against existing
+    dumps (`REF_WDIR`) needs the very file those dumps were made with, copied from the machine that made them;
+  - `refout/full/<name>_t0.pt`, `<name>_t128.pt`: the CPU reference outputs of the 16 gate prompts that
+    `tests_cp/dev_full.py` reports against (`--ref-dir`). Weight-derived: never in the repository or off the node.
+    They are generated on the node by `ref/ref_pf.py` (the checkpoint's `inference/model.py` on the CPU with
+    `ref/kernel.py`; `python -I ref/ref_pf.py --model $MODEL_DIR --inference $DSV41_HF_INFERENCE --prompts <prompts.json>
+    --out-dir $DSV41_TESTDATA/refout/full --tails 0,128`; hours for the long prompts). The prompt list (names and
+    ids / messages of fr, qa, code, r301, r1501, p7 ... agx20k, aime24 / 28 / 29, long20k) is a node-local JSON in
+    the format the script's header describes. The reference is not bit-reproducible across reruns (thread count
+    changes near-ties), so cosines against it are tripwires; the bitwise gate is dump against dump;
+  - `agx_corpus.txt`: the text corpus of the PD request generators (`tests/pd_requests.py`, `fp8_dump_reqs.py`,
+    `pd_soak.py`), made by `tests/agx_corpus.py` in the AgentX client's environment.
 
 ## Deploy and start the pair
 
@@ -168,7 +182,23 @@ PD pair (from the driver, after `fresh_pd.sh`):
 
 ## Expected numbers
 
-One node (prefill engine cp_split11, release configuration, 1M context; cp_split10 in parentheses):
+### One node: the gate of this checkout (2026-12-09)
+
+Rev `bdf4fe1` (the model code of this branch), installed with `verify/install_clean.sh` into a fresh directory, fresh
+compile cache, no engine switch in the environment (`tests_cp/gate_devbox.sh`):
+
+| stage | result |
+|---|---|
+| 16 gate prompts, window dumps | bitwise 16/16 against the cp_split11 release build's dumps |
+| boundary suite | 24/24 PASS |
+| cached finals 2K / 105K / 1M | 0.270 / 0.291 / 0.506 s |
+| 105K cold | 3.610 s |
+| 300 dense ~100K colds | 300/300, no runtime hang report |
+| build proofs | 56/56 engine compile commands carry `--layer-unroll-factor=0`; ENC2 and the `enc` fence in the log; the cand_mask, tail_cand_m_rt, block_list_split and idx_fp8_into kernels in the fresh NKI cache; every module loaded from the install |
+
+### One node: the cp_split11 release build
+
+Prefill engine cp_split11, release configuration, 1M context (cp_split10 in parentheses):
 
 | | cp_split11 |
 |---|---|
@@ -179,7 +209,15 @@ One node (prefill engine cp_split11, release configuration, 1M context; cp_split
 | HBM | ~21.5 GiB a physical core (total; tensors peak ~21.9-22.0), cp_split10's level |
 | first start into an empty compile cache (the 16-prompt run's 32 programs) | ~862 s compile + first run, against ~610 s loading from a warm cache |
 
-PD pair. cp_split11's PD acceptance run (evals + AgentX) had not been made when this was written; it is
+### PD pair: this checkout (to be filled in)
+
+> PLACEHOLDER. The PD results of the clean checkout (`verify/PD_RETEST.md`: start proof, probes, dense colds, evals
+> GSM8K / MMLU-Pro / AIME greedy + x8, AgentX c16 in InferenceX format) are not in yet. They will replace this block:
+> rev, date, the tables below with a "this checkout" column.
+
+### PD pair: the releases
+
+cp_split11's PD acceptance run (evals + AgentX) had not been made when this was written; it is
 bitwise to cp_split10 on the 16 gate prompts, so the accuracy below is the expectation and the TTFT / final floor
 should be slightly better:
 
@@ -219,8 +257,6 @@ should be slightly better:
   counts out-of-range gathered positions every call), not root-caused.
 - KL against the exact CPU reference on some single prompts is higher than with the cp_split9 kernels while every
   kernel is closer to fp64 than the path it replaced; accuracy is gated on the PD evals.
-- The one-node tests under `tests_cp/` still name the tokenizer and their test text / reference outputs by fixed
-  paths (`/mnt/nvme/models/DeepSeek-V4.1-Flash`, `/mnt/nvme/dsv41/prefill/ref/long.txt`, `--ref-dir`).
 - `hy4gk`, the patched kaena tree and `hy4pf` are external to this repository (Prerequisites).
 - A new checkout path or any kernel source change recompiles every program on the first start.
 - AgentX c32 was not measured on this release (a c32 point on an earlier build was prefill-bound).

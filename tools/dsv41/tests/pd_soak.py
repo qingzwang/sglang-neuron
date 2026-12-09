@@ -9,7 +9,7 @@ by the client (connection closed after a few chunks), ~5% re-sent at once (a ret
 Every response is checked (HTTP 200, a completion of >= 1 token unless aborted). One JSON line a request in --log;
 a summary line every minute (SOAK ok/err/abort counts, latency p50/p90 of the time to the first chunk).
 """
-import argparse, json, random, threading, time
+import argparse, json, os, random, threading, time
 from concurrent.futures import ThreadPoolExecutor
 
 M = "deepseek-ai/DeepSeek-V4.1-Flash"
@@ -21,8 +21,8 @@ def main():
     ap.add_argument("--url", default="http://127.0.0.1:8000")
     ap.add_argument("--conc", type=int, default=16)
     ap.add_argument("--minutes", type=float, default=70)
-    ap.add_argument("--corpus", default="/mnt/nvme/dsv41/tests/agx_corpus.txt")
-    ap.add_argument("--log", default="/mnt/nvme/dsv41/runs/pd_soak.jsonl")
+    ap.add_argument("--corpus", default=os.path.join(os.environ.get("DSV41_TESTDATA", ""), "agx_corpus.txt"))
+    ap.add_argument("--log", default="pd_soak.jsonl")
     ap.add_argument("--min-tok", type=int, default=50000)
     ap.add_argument("--max-tok", type=int, default=200000)
     ap.add_argument("--seed", type=int, default=0)
@@ -36,7 +36,7 @@ def main():
     # messages + answer go to --probe-log (tests/check_probes.py re-sends them on cold caches and compares)
     ap.add_argument("--probe-every", type=int, default=0)
     ap.add_argument("--probe-tokens", type=int, default=16)
-    ap.add_argument("--probe-log", default="/mnt/nvme/dsv41/runs/pd_probes.jsonl")
+    ap.add_argument("--probe-log", default="pd_probes.jsonl")
     a = ap.parse_args()
     corpus = open(a.corpus).read().replace("<｜deepseek_image｜>", "[img]")
     host, port = a.url.split("//")[1].split(":")

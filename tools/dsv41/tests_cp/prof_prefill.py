@@ -26,8 +26,8 @@ try:
     from dsv41cp import layout as L
     from dsv41cp.engine import PrefillEngineCP
 
-    tok = AutoTokenizer.from_pretrained("/mnt/nvme/models/DeepSeek-V4.1-Flash")
-    base = tok.encode(open("/mnt/nvme/dsv41/prefill/ref/long.txt").read(), add_special_tokens=False)
+    tok = AutoTokenizer.from_pretrained(os.environ["MODEL_DIR"])
+    base = tok.encode(open(os.path.join(os.environ["DSV41_TESTDATA"], "long.txt")).read(), add_special_tokens=False)
     eng = PrefillEngineCP(dist=D, n_layers=40, log=D.log)
     eng.build_stores(1 << 22)
     G, b = L.GRANULE, eng.base

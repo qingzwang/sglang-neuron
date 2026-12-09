@@ -22,7 +22,7 @@ try:
     from dsv41cp import layout as L
     from dsv41cp.engine import PrefillEngineCP
 
-    DIR = os.environ.get("DIR", "/mnt/nvme/dsv41/prefill/runs/hang_2241/replay")
+    DIR = os.environ["DIR"]  # a replay log directory of the PD prefill ($DSV41_PF_REPLAY_DIR: calls.jsonl + <rid>.npy)
     F0, F1 = int(os.environ["F0"]), int(os.environ["F1"])
     REPS = int(os.environ.get("REPS", "3")); POOL = int(os.environ.get("POOL", str(1 << 22)))
     calls = [json.loads(x) for x in open(f"{DIR}/calls.jsonl")]
