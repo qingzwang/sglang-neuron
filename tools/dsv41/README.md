@@ -1,0 +1,200 @@
+# DeepSeek-V4.1-Flash on Trn2: 1 prefill + 1 decode node (SGLang-neuron PD)
+
+DeepSeek-V4.1-Flash served by SGLang-neuron on two trn2.48xlarge, prefill / decode disaggregated: one prefill node and
+one decode node, 64 ranks each (16 chips x 4 logical cores, LNC2), 1M-token context, KV hand-off over NIXL LIBFABRIC /
+EFA. This directory holds the tools; the model code is under `sglang_neuron/models/dsv41`:
+
+| package | what | release |
+|---|---|---|
+| `dsv41gk` | decode giga kernel (GK): 16 slots, 8 verify rows a slot, DSPARK drafter in the engine, device Engram, FP8 attention weights, on-device conversion of pushed FP8 KV records | `cand_1208` |
+| `dsv41cp` | prefill engine on the TP4 x CP16 layout (its stores are SGLang's pool pages): ENC2 encoder, split decoder tail, batched finals, FP8 KV records | `cp_split11` |
+| `dsv41pf` | the prefill's layer code, NKI kernels, weights and program runner (`dsv41cp` builds on it) | `cp_split11` |
+| `dsv41serve` | SGLang-neuron model package: decode worker, prefill host, P3 device push (`xfer_p3`), slot quarantine, scheduling | as served with the above |
+
+The four are top-level Python packages (they import each other as `dsv41cp`, `dsv41gk`, ...): the launch scripts put
+`sglang_neuron/models/dsv41` on `PYTHONPATH`, and the catalog entry `DeepseekV41ForCausalLM`
+(`sglang_neuron/models/catalog.py`) names `dsv41serve`.
+
+What was kept, dropped and measured: [OPTIMIZATION_LOG.md](OPTIMIZATION_LOG.md).
+
+## Layout of this directory
+
+| path | content |
+|---|---|
+| `pd/` | start / stop the pair: `fresh_pd.sh` (driver), `serve_pd.sh` / `start_node.sh` / `stop_pd_node.sh` (on a node), `pd_remote.sh` (ssh or SSM runner), stall watcher and hang capture, `build_stores.sh`, `build_token_map.sh`, `pd.env.example` |
+| `tests_cp/` | prefill engine gates on one node (64 ranks): `gate_devbox.sh`, `run_devbox.sh`, the tests |
+| `tests/` | CPU unit tests of the hand-off plans and host glue; PD request generators and checks (`pd_requests.py`, `check_probes.py`, `pd_soak.py`, `push_oracle.py`), the FP8 record codec reference (`kvfp8_ref.py`) |
+| `evals/` | GSM8K / MMLU-Pro / AIME through the PD front end (`evals_pd.sh`) and the comparison tools |
+| `agentx/` | AgentX point at c16 (`agx_run.sh`), the InferenceX-format report (`agx_ix.py`), TTFT split (`req_split.py`) |
+| `verify/` | install a clean checkout into a fresh directory, file manifest, host checks, the release-defaults check |
+| `ref/kernel.py` | pure-torch drop-in for the checkpoint's `inference/kernel.py` (the engines' host reference code imports it) |
+
+## Prerequisites (not in this repository)
+
+Nothing weight-derived is in the repository or may be copied off a node: stores, Engram tables, the token map,
+reference activations and compile caches are built on each node.
+
+- Two trn2.48xlarge in one placement with EFA between them (16 EFA interfaces each; `tools/hy4/pd/MANUAL.md` describes
+  the instance and EFA setup, which is the same), instance store at `/mnt/nvme`. Host `vm.max_map_count` well above
+  65530 on the prefill node (glibc mmap thresholds), root for the C-state switch in `serve_pd.sh`.
+- The Neuron SDK venv with torch-neuronx 2.14 and NKI 0.7, and an environment script that puts it on `PATH` and sets
+  `SGLANG_PLATFORM=neuron` (`NEURON_ENV`, default `/mnt/nvme/work/hy4/env.sh`).
+- SGLang at the revision the platform patches are pinned to (`sglang_neuron/sglang_patches/upstream_pins.json`; the
+  release ran `43881a719e`), as `SGLANG_SRC`; the NIXL python overlay (`tools/build_nixl.sh`), as `NIXL_OVERLAY`;
+  `deepseek-recipe` installed into `<role root>/env/recipe_pkg` (`pip install --no-deps --target ... deepseek-recipe`).
+- Kernel libraries the engines import and this repository does not carry:
+  - decode: the `hy4gk` package (its vendored `nkilib`: MoE, MTP tail, mHC / residual helpers) as `HY4GK_SRC`, and
+    the patched kaena tree (`nkilib.models.glm53_trn2...indexer_topk_*`) as `KAENA`;
+  - prefill: `hy4pf` (`hy4pf.glm_kernels.tp_pieces_gather`) as `HY4PF_SRC`; `nkilib` from the venv.
+- The checkpoint at `MODEL_DIR` (default `/mnt/nvme/models/DeepSeek-V4.1-Flash`).
+- The data root `/mnt/nvme/dsv41` on both nodes (the engines read these paths as written):
+  - `hf/inference/` and `hf/chat_template.jinja`: the checkpoint repository's `inference/` directory (its
+    `config.json`, `model.py`, `engram.py`) and chat template (the prefill role reads the template from
+    `$PF_ROOT/hf/`, the decode from `$DEC_ROOT/hf/`);
+  - `ref/kernel.py`: copy `tools/dsv41/ref/kernel.py` there;
+  - decode: `store/` (`attn`, `attn_fp8`, `moe`, `dspark`): `pd/build_stores.sh`, ~10 min, ~550 GB;
+  - prefill: the Engram token map (`pd/build_token_map.sh`, ~1 min, tokenizer-derived: 129280 entries, compressed
+    vocabulary 99092) and the engine's weight cache directory (`DSV41PF_WCACHE`, built from the checkpoint at the
+    first start).
+- For the tests: the eval data (`EVALDATA`), the AgentX harness with its pinned InferenceX client (`AGENTX_BENCH`), a
+  long test text at `/mnt/nvme/dsv41/prefill/ref/long.txt` and the gate prompts' reference outputs
+  (`tests_cp/dev_full.py --ref-dir`; weight-derived, node-local).
+
+## Deploy and start the pair
+
+1. Put this checkout at the SAME path on both nodes (`verify/install_clean.sh` does it from a checkout or a bundle and
+   verifies the files). The compiled-program cache keys include source paths: a cache compiled from another path
+   misses every program.
+2. Copy `pd/pd.env.example` to `pd/pd.env` on the driver and on both nodes; set `PREFILL_IP`, `DECODE_IP`, the remote
+   runner (`PD_REMOTE=ssh` or `ssm` with its hosts / instance ids) and `DSV41_REPO`; uncomment the site paths that
+   differ from the defaults.
+3. Once per node: the prerequisites above (`pd/build_stores.sh` on the decode node, `pd/build_token_map.sh` on the
+   prefill node).
+4. From the driver: `pd/fresh_pd.sh <tag>` (stop, 80 s, start prefill + decode, balancer on the decode node `:8000`,
+   three warm-up requests, the stall watcher). It ends with `FRESH_PD_READY <tag>`. `AL=3.51` gives the AgentX
+   golden-AL synthetic acceptance on the decode; the default is real acceptance.
+   - First start from an empty compile cache: every program compiles (prefill: cp_split10 took ~14 min for 52 NEFFs,
+     cp_split11 compiles without module reuse and is expected to take 15-30 min; the decode's GK kernels likewise
+     once). Later starts: prefill warm-up 490-520 s, decode ~240 s.
+   - Expected at READY: prefill HBM about 21.2-21.4 GiB of 24 a logical core with HiCache attached.
+5. `pd/stop_pd.sh all` stops the pair (SIGTERM, 60 s, SIGKILL, verified). Wait 80 s before the next start.
+
+Requests go to the balancer: `http://$DECODE_IP:8000/v1/chat/completions`, model `deepseek-ai/DeepSeek-V4.1-Flash`.
+
+On a node by hand: `pd/start_node.sh prefill|decode|balancer <name> [K=V ...]` (detached, logs under the role root),
+`pd/stop_pd_node.sh`.
+
+## Release switches
+
+The release configuration is the default of this checkout: no switch has to be passed. The values the release ran
+with are the code defaults (`verify/release_defaults.py` lists each one with the default the release source had, and
+checks that this is the only difference from the release sources). Each stays an environment switch; setting it to
+the old value gives the old path.
+
+| switch (code default = release value) | meaning |
+|---|---|
+| `DSV41CP_ENC2=1` | ENC2 encoder: 3 NEFFs / 4 executions a sub-chunk, embedding + Engram on device; implies the small-row finals |
+| `DSV41CP_TAIL_SPLIT=1` | one program per decoder-tail layer L24-39 (the tail hang fix) |
+| `DSV41CP_BATCH_FINALS=1` | two waiting requests' finals in one engine call |
+| `DSV41CP_KV8=ci`, `DSV41CP_KV8_READ8=1`, `DSV41CP_KV8_CHECK_EVERY=256` | FP8 records for the compressed KV and index keys, record readers, writer self-check every 256th call |
+| `DSV41CP_WINHEAD=1`, `DSV41CP_WINHEAD_EARLY=1` | rank 0 produces the 136-row window head; no bf16 window pages in the push |
+| `DSV41CP_FENCE=enc` | the platform's NEFF-keyed program fence around the encoder sub-chunks |
+| `DSV41CP_CMASK_ONCE=1` | candidate mask built once (cp_split11) |
+| `DSV41PF_BL_SPLIT=1` | split MoE block-list scatter (cp_split11) |
+| `DSV41PF_NO_MODULE_REUSE=1` | neuronx-cc `--layer-unroll-factor=0`, the encoder stall fix (cp_split11) |
+| `DSV41PF_{HC,FRONT,SHARED,QB,OPATH,ROUTE,FFN_ACTQ,IFRONT}_NKI=1`, `DSV41PF_MOE_NOPAD=1` | the NKI kernel set of the prefill layers |
+| `DSV41PF_MOE_W8MIX=1` | fp8 routed-expert weights to the PE (lossless) |
+| `DSV41CP_STUB=0` | the real engine (every test and the server set it) |
+| `DSV41_PF_ENGINE=cp`, `DSV41_XFER_DEVICE=1`, `DSV41_XFER_FP8=1` | prefill role on `dsv41cp`; device-to-device push; FP8 records into the decode's `kv_stage` (converted on device at admit) |
+| `DSV41_PF_AGE_PASSES=250`, `DSV41CP_DEFER_WARM=1` | prefill scheduler aging under shortest-prefill-first; warm-up after the stores are built |
+| `DSV41_ATTN_FP8=1`, `DSV41_EMIT_LOGITS=1`, `DSV41_ENGRAM=device` | decode: FP8 attention weights (W8A16), the logit shard for top-k / top-p requests, device Engram |
+
+Already the release value in the release sources (unchanged): `DSV41CP_BOUNDED_REPLAY=1`, `DSV41CP_BOUNDED_TAIL=1`,
+`DSV41CP_EG_PREFETCH=1`, `DSV41CP_TAIL_RT=1`, `DSV41CP_SINGLE=1`, `DSV41CP_MAXP=1048576`, `DSV41CP_KV8_REC=1`,
+`DSV41PF_SYNC_PROGRAMS=0`, `DSV41PF_MOE_RS=fp32`, `DSV41_PF_HINT=1` (a no-op under ENC2), `DSV41_FUSED=0`,
+`DSV41_FENCE=0`, `DSV41_XFER_WINHEAD` (follows `DSV41_XFER_FP8`).
+
+Deployment settings, set by `pd/serve_pd.sh` (its header lists them; override in the environment): context 1048576,
+page 512, sampler `topk_topp`, no auto-truncate, HiCache ratio 8 write-through, prefill policy
+shortest-prefill-first, `NEURON_RT_EXEC_TIMEOUT=120`, `DSV41PF_TRACE=1`, `DSV41PF_MAXP=1114112`, the prefill warm-up
+lengths, glibc `MALLOC_MMAP_THRESHOLD_` / `MALLOC_TRIM_THRESHOLD_` on the prefill, deep CPU idle states off.
+`DSV41_SYNTHETIC_AL` (decode) is the benchmark-only golden acceptance length (AgentX 3.51).
+
+Profiling only, not the serving default: `DSV41CP_ENC2=0` runs the older 11-program encoder with the host Engram rows
+(and the prefetch hint path of the serving glue). It is kept because the Neuron device profiler does not fit in HBM
+beside ENC2's resident Engram shards; every device profile of the prefill was taken in that configuration
+(`tests_cp/prof_final.py` with `INSPECT_RANK0=1` or `PROF_NRT_DIR`).
+
+Debug and experiment switches of the release sources are left as they are (off by default); the optimisation log
+names the parked ones.
+
+## Tests
+
+Host (no NeuronCore, a few minutes):
+
+    source tools/dsv41/pd/node_env.sh prefill && python tools/dsv41/verify/host_check.py
+
+One node, 64 ranks (`tests_cp/`, the prefill engine; ~1 h warm): `tests_cp/gate_devbox.sh` runs the release gates:
+16-prompt bitwise against a reference build's dumps (`REF_WDIR`), the boundary suite, cached finals at 2K / 105K / 1M,
+a 105K cold, 300 dense colds. `tests_cp/run_devbox.sh <tag> "<script args>"` runs one test.
+
+PD pair (from the driver, after `fresh_pd.sh`):
+- probes: `tests/pd_soak.py` records identity probes during a soak; `tests/check_probes.py <probe log> --url ...`
+  re-sends them on cold servers (cp_split10: first word 16/16, exact text 8/16);
+- `tests/fp8_dump_reqs.py` (smoke: short, odd ~5K, ~100K cold and its next turn, 300K);
+  `tests/pd_requests.py --mode dense --n 150` (150 back-to-back ~100K colds, one 1M cold and its cached next turn);
+  `--mode dump` with `DSV41CP_DUMP_PUSH` / `DSV41_DUMP_SLOT` on, then `tests/push_oracle.py` (pushed rows bitwise);
+  both need a text corpus, `tests/agx_corpus.py` builds one in the AgentX client's venv;
+- accuracy: `evals/evals_pd.sh <outdir>` on a pair with real acceptance (`AL=0`);
+- AgentX: `agentx/agx_run.sh <name> 3600 16` (fresh pair with `AL=3.51`, the point file from
+  `agentx/point_pd.env.template`, the watcher that voids a point on a prefill restart or decode traceback), then the
+  InferenceX-format line of `agentx/agx_ix.py`. The release was measured at c16 only.
+
+## Expected numbers
+
+Dev box (prefill engine, async wall of a final with 1,800 new tokens; cp_split11): 2K 0.269-0.275 s, 105K
+0.288-0.291 s, 1M 0.493-0.512 s; 105K cold 3.616 s; 16 prompts bitwise to cp_split10; 300 dense colds without a
+stall.
+
+PD pair. cp_split11's PD acceptance run (evals + AgentX agxH16) had not been made when this was written; it is
+bitwise to cp_split10 on the 16 gate prompts, so the accuracy below is the expectation and the TTFT / final floor
+should be slightly better:
+
+| | cp_split10 + cand_1208 (measured) | cp_split11 + cand_1208 |
+|---|---|---|
+| GSM8K / MMLU-Pro / AIME greedy | 96.89 / 85.70 / 66.67 | expected equal within run noise |
+| AIME x8 (T 0.9), 3 runs pooled | 72.64 (74.17, 70.00, 73.75) | expected equal within run noise |
+| AgentX c16, 3600 s, AL 3.51: TTFT mean / p50 / p90 / p95 | 1.237 / 1.079 / 2.116 / 2.770 s | expected below these |
+| interactivity p50 / p90 | 56.26 / 48.45 tok/s/user | |
+| TPOT p50 / p90 | 17.8 / 20.6 ms | |
+| output throughput | 455.6 tok/s (per GPU total 1855 / output 14.24 tok/s) | |
+| prefill final floor p50 | 0.309 s | expected ~0.28 s |
+| decode step | 56.9 ms (7.9 slots busy, realized AL 3.50) | same decode |
+| cached final at 100K / 1M | 0.364 s / 0.537 s | expected ~0.33 s / ~0.51 s |
+
+## Verifying a clean checkout
+
+1. `verify/install_clean.sh <checkout or bundle> <fresh dir>`: code only, into a fresh directory next to the existing
+   deployment; checks every file against `verify/MANIFEST.md5` (`verify/make_bundle.sh` makes a bundle for a node
+   without git access; `verify/make_manifest.sh` rewrites the manifest).
+2. `verify/host_check.py`, and where the release trees exist:
+   `python verify/release_defaults.py check <cp_split11 tree> <cand_1208 dsv41gk dir> <dsv41serve dir>` (this checkout
+   == the release sources with the release values as defaults; nothing else differs).
+3. One node: `REF_WDIR=<cp_split11 dumps of the 16 gate prompts> tests_cp/gate_devbox.sh` with a FRESH compile cache
+   (`DEVPF`): bitwise 16/16, then the boundary suite, finals, cold and stress stages. No engine switch is passed:
+   only paths.
+4. PD pair: `pd/fresh_pd.sh`, probes and dense colds, `evals/evals_pd.sh`, `agentx/agx_run.sh`.
+
+## Known issues
+
+- The encoder device stall of cp_split10 (3 in ~1,872 chunk calls on one machine, none on the PD pair) is avoided by
+  compiling without module reuse; the mechanism is not explained. `NEURON_RT_EXEC_TIMEOUT=120` turns a stall into a
+  runtime error: the prefill server exits, the restart loop brings it back (490-520 s), in-flight requests fail.
+- The decode's lane-gather corruption is mitigated (HBM gather, `DSV41_IDX_GATHER_HBM=1`) and monitored (a detector
+  counts out-of-range gathered positions every call), not root-caused.
+- KL against the exact CPU reference on some single prompts is higher than with the cp_split9 kernels while every
+  kernel is closer to fp64 than the path it replaced; accuracy is gated on the PD evals.
+- The engines read the data root `/mnt/nvme/dsv41` (`hf/inference`, `ref`, `store`) as fixed paths.
+- `hy4gk`, the patched kaena tree and `hy4pf` are external to this repository (Prerequisites).
+- A new checkout path or any kernel source change recompiles every program on the first start.
+- AgentX c32 was not measured on this release (a c32 point on an earlier build was prefill-bound).
