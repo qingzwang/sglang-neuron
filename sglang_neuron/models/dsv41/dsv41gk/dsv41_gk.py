@@ -21,11 +21,11 @@ import nki.isa as nisa
 import nki.language as nl
 from nki.collectives import ReplicaGroup
 
-from hy4gk.nkilib.models.glm53.experimental.trn2.residual_stream import load_lane_residual_lnc2, load_residual
-from hy4gk.nkilib.models.glm53.experimental.trn2.mtp import _gather_head_rows
-from hy4gk.nkilib.models.glm53.experimental.trn2.hy4_megakernel import _publish_rows, _publish_lane_half
-from hy4gk.nkilib.models.glm53.core.mtp_tail.mtp_greedy_tail import glm53_mtp_greedy_tail
-from hy4gk.nkilib.models.glm53.core.utils.trace_names import reset_trace_names, unique_name
+from dsv41gk.nk import load_lane_residual_lnc2, load_residual
+from dsv41gk.nk import gather_head_rows as _gather_head_rows
+from dsv41gk.nk import _publish_rows, _publish_lane_half
+from dsv41gk.nk import glm53_mtp_greedy_tail
+from dsv41gk.nk import reset_trace_names, unique_name
 
 from . import attn_layer, engram, indexer, mhc, rows_device
 from .engram_kernel import engram_device

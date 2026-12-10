@@ -20,9 +20,9 @@ import nki.collectives as ncc
 import nki.isa as nisa
 import nki.language as nl
 
-from hy4gk.nkilib.models.glm53.core.mtp_tail import mtp_greedy_tail as T_
-from hy4gk.nkilib.models.glm53.core.utils.tiled_range import TiledRange
-from hy4gk.nkilib.models.glm53.core.utils.kernel_helpers import div_ceil
+from dsv41gk.nk import mtp_greedy_tail as T_
+from dsv41gk.nk import TiledRange
+from dsv41gk.nk import div_ceil
 
 P_MAX, F_MAX = T_.P_MAX, T_.F_MAX
 POOL = 32

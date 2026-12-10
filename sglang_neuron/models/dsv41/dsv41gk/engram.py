@@ -151,7 +151,8 @@ def engram_apply(tiles: list, kv_hbm: nl.NkiTensor, own_row0: int, qk_w: nl.NkiT
 
 def engram_test(streams, emb_rows, wkv, qk_w, chip_group, own_row0, eps):
     """Unit-test entry: streams [2, 4, H] bf16 (this rank's rows) -> new streams [2, 4, H]."""
-    from hy4gk.nkilib.models.glm53.experimental.trn2 import hy4_hc
+    from dsv41gk import nk
+    hy4_hc = nk.hc_streams()
     tiles = hy4_hc.load_streams(streams, 4)
     kv = engram(tiles, emb_rows, wkv, qk_w, chip_group, eps)
     new = engram_apply(tiles, kv, own_row0, qk_w, eps)

@@ -13,7 +13,7 @@ Returns the target's outputs + (io_drafts, dwin_cache).
 
 import inspect
 
-from hy4gk.nkilib.models.glm53.core.utils.trace_names import reset_trace_names
+from dsv41gk.nk import reset_trace_names
 
 from .dspark import dsv41_dspark_kernel
 from .dsv41_gk import dsv41_decode_giga_kernel_trn2

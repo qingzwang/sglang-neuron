@@ -20,8 +20,7 @@ import nki.language as nl
 import nki.collectives as ncc
 from nki.collectives import ReplicaGroup
 
-from nkilib.models.glm53_trn2.giga_kernel.core.attention.indexer_tkg.indexer_topk_local import indexer_topk_local
-from nkilib.models.glm53_trn2.giga_kernel.core.attention.indexer_tkg.indexer_topk_merge import indexer_topk_merge
+from dsv41gk.nk import indexer_topk_merge
 
 from . import fq
 from . import idx_exact
@@ -43,7 +42,7 @@ _DYN = {}  # DMAs inside runtime loops / branches (a precomputed-descriptor DMA 
 _HW = {"dge_mode": nisa.dge_mode.hwdge}  # runtime-offset reads of kernel inputs inside runtime loops
 # shared-HBM names must be the same in both programs' traces: hy4 unique_name (reset at each kernel trace by
 # reset_trace_names); a module counter of our own gave the two programs different buffers
-from hy4gk.nkilib.models.glm53.core.utils.trace_names import reset_trace_names, unique_name as _uname  # noqa: E402
+from dsv41gk.nk import reset_trace_names, unique_name as _uname  # noqa: E402
 
 
 _PIPE_CAND = 22

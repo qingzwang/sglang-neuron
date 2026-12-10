@@ -36,31 +36,31 @@ import nki.isa as nisa
 import nki.language as nl
 from nki.collectives import ReplicaGroup
 
-from hy4gk.nkilib.core.moe import moe_tkg
-from hy4gk.nkilib.core.moe.moe_tkg import mlp_tkg_gate_up_projection as _gate_up_proj
-from hy4gk.nkilib.core.moe.moe_tkg import w8a8_quant as _w8a8_mod
-from hy4gk.nkilib.core.utils.common_types import (
+from dsv41gk.nk import moe_tkg
+from dsv41gk.nk import mlp_tkg_gate_up_projection as _gate_up_proj
+from dsv41gk.nk import w8a8_quant as _w8a8_mod
+from dsv41gk.nk import (
     ActFnType,
     DtypeMode,
     ExpertAffinityScaleMode,
     MoEAllToAllVStrategy,
 )
-from hy4gk.nkilib.experimental.deepseek_v32.deepseek_v3_router import DeepseekV3RouterShape
-from hy4gk.nkilib.experimental.deepseek_v32.deepseek_v3_router.deepseek_v3_router import (
+from dsv41gk.nk import DeepseekV3RouterShape
+from dsv41gk.nk import (
     _add_selection_bias,
     _select_top_experts,
 )
-from hy4gk.nkilib.models.glm53.core.attention.mla_tkg.mla_proj_primitives import (
+from dsv41gk.nk import (
     load_gamma_broadcast,
     rmsnorm_inplace,
     transpose_into_k_tiles,
 )
-from hy4gk.nkilib.models.glm53.core.utils.kernel_assert import kernel_assert
-from hy4gk.nkilib.models.glm53.core.utils.trace_names import unique_name
+from dsv41gk.nk import kernel_assert
+from dsv41gk.nk import unique_name
 
 import os as _os
-from hy4gk.nkilib.core.moe.moe_tkg import mlp_tkg_down_projection as _down_mod
-from hy4gk.nkilib.core.moe.moe_tkg import all_expert_impl as _all_expert_mod
+from dsv41gk.nk import mlp_tkg_down_projection as _down_mod
+from dsv41gk.nk import all_expert_impl as _all_expert_mod
 
 _ERROR_PREFIX = "[DSv4.1 MoE Decode Layer]"
 
