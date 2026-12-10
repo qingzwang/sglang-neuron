@@ -311,7 +311,8 @@ def set_kv_gather(fn):
 
 def kv_gather(comm, x):
     """World all-gather (world / rank-major row order) of KV-like rows x [r, W] (window KV, compressed rows, index
-    keys): Hy4's NKI piece gather (CP then TP all-gather, hy4pf tp_pieces_gather) when set, else the XLA collective."""
+    keys): the two-stage NKI gather (CP then TP all-gather, kernels/coll_kernels.cp_tp_gather_kernel) when set, else the
+    XLA collective."""
     f = _KVG[0]
     if f is None or x.device.type == "cpu" or comm.single:
         return comm.world_gather(x, 0)

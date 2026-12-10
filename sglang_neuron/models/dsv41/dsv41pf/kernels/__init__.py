@@ -50,18 +50,18 @@ def attention_fn():
 
 
 def kv_gather_fn(tp=4, cp=16):
-    """Hy4's tp_pieces_gather_live (one piece): x [r, W] (rank c * tp + t) -> [cp * tp * r, W] in rank-major order
-    (the kernel's [TP, CP, r] blocks, transposed to [CP, TP, r])."""
-    from hy4pf.glm_kernels.tp_pieces_gather import tp_pieces_gather_live
+    """The world gather of KV-like rows as a CP all-gather then a TP all-gather in one kernel
+    (coll_kernels.cp_tp_gather_kernel): x [r, W] (rank c * tp + t) -> [cp * tp * r, W] in rank-major order (the
+    kernel's [TP, CP, r] blocks, transposed to [CP, TP, r])."""
+    from dsv41pf.kernels.coll_kernels import cp_tp_gather_kernel
 
-    k = _wrap("hy4_tp_pieces_gather", tp_pieces_gather_live)
+    k = _wrap("kv_cp_tp_gather", cp_tp_gather_kernel)
     cp_cells = tuple(tuple(c * tp + t for c in range(cp)) for t in range(tp))
     tp_cells = tuple(tuple(c * tp + t for t in range(tp)) for c in range(cp))
 
     def run(x):
         r, W = x.shape
-        live = torch.ones(1, 1, dtype=torch.int32, device=x.device)
-        g = k[LNC](x.contiguous(), live, pieces=1, cp_cells=cp_cells, tp_cells=tp_cells)
+        g = k[LNC](x.contiguous(), cp_cells=cp_cells, tp_cells=tp_cells)
         return g.view(tp, cp, r, W).transpose(0, 1).reshape(cp * tp * r, W)
     return run
 
@@ -218,7 +218,7 @@ def make_kern(attention=True, indexer=True, moe=True):
         from dsv41pf import ops as _ops
 
         _ops.set_hc(hc_fns())
-    if os.environ.get("DSV41PF_KV_GATHER_NKI", "1") == "1":  # Hy4's NKI piece gather for the KV-like world gathers
+    if os.environ.get("DSV41PF_KV_GATHER_NKI", "1") == "1":  # the two-stage NKI gather for the KV-like world gathers
         from dsv41pf import ops
 
         ops.set_kv_gather(kv_gather_fn())
@@ -375,12 +375,7 @@ def moe_fn(limit=10.0, quant_inter=None):
     from dsv41pf.kernels.moe import BLOCK, block_list, block_list_nki, dsv41_moe_kernel
 
     k = _wrap("moe", dsv41_moe_kernel) if not _moe_w8_mode(quant_inter) else _moe_w8_kernel(_moe_w8_mode(quant_inter))
-    WO = os.environ.get("DSV41PF_MOE_WO") == "1"
     NOPAD = os.environ.get("DSV41PF_MOE_NOPAD", "1") == "1"
-    if WO:
-        from dsv41pf.kernels.moe_wo import moe_fp8_weights_outer_kernel
-
-        kwo = _wrap("moe_wo", moe_fp8_weights_outer_kernel)
 
     def run(x, aff, gu, gu_s, dn, dn_s):
         """x [T, H] bf16 (act-quantized), aff [T, E] fp32 routing weights of the local experts -> [T, H] bf16."""
@@ -398,11 +393,6 @@ def moe_fn(limit=10.0, quant_inter=None):
                           gu_s, dn_s, BLOCK, 0, float(limit), bool(quant_inter))
         xh = torch.cat([x, torch.zeros(1, H, dtype=x.dtype, device=x.device)]).contiguous()
         am = torch.cat([aff, torch.zeros(1, E, dtype=aff.dtype, device=aff.device)]).to(torch.bfloat16).reshape(-1, 1)
-        if WO:  # Hy4 / GLM weights-outer kernel (timing experiment: POST_SCALE affinity, no intermediate quant)
-            return kwo[LNC](hidden_states=xh, expert_affinities_masked=am.contiguous(), gate_up_proj_weight=gu,
-                            down_proj_weight=dn, token_position_to_id=tpti, block_to_expert=b2e.view(-1),
-                            conditions=cond, gate_up_proj_scale=gu_s, down_proj_scale=dn_s, block_size=BLOCK,
-                            limit=float(limit))[:T]
         out = k[LNC](cond, xh, am.contiguous(), gu, dn, tpti, b2e, gu_s, dn_s, BLOCK, 0, float(limit),
                      bool(quant_inter))
         return out[:T]

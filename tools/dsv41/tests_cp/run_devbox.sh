@@ -4,7 +4,7 @@
 # values are the code defaults of sglang_neuron/models/dsv41 (pass ENV=VAL only for a deliberate A/B).
 #   run_devbox.sh full16 "tests_cp/dev_full.py --names fr,qa --tail 128 --repeat 1" DEVFULL_WDUMP=fr,qa DEVFULL_WDIR=/tmp/w
 # Output: $DEVPF/runs/<tag>.log (ends with EXIT=<rc>), <tag>.env (the environment and the tree hashes at launch).
-# Site settings, all required (pd.env or the environment; no built-in paths): NEURON_ENV, SGLANG_SRC, HY4PF_SRC, PF_ROOT
+# Site settings, all required (pd.env or the environment; no built-in paths): NEURON_ENV, SGLANG_SRC, NKILIB_SRC, PF_ROOT
 # as node_env.sh; DEVPF: the run directory (its cache/ is this checkout's own compile cache: an empty one compiles
 # every program first, ~14 min for the 16-prompt run against ~10 min warm); DSV41PF_WCACHE: the engine's weight cache
 # (node-local, weight-derived); DSV41_TESTDATA: the directory with long.txt and refout/ (README); MODEL_DIR, DSV41_STORE, DSV41_HF_INFERENCE, DSV41_REF (node_env.sh). The Engram token
