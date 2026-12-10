@@ -6,7 +6,8 @@
 1. every *.py under sglang_neuron/models/dsv41 and tools/dsv41 compiles;
 2. every module of dsv41gk / dsv41cp / dsv41pf / dsv41serve imports (TORCH_DEVICE_BACKEND_AUTOLOAD=0), under either
    role's environment: both have the same kernel library (NKILIB_SRC) and nothing else outside this repository, the
-   SDK's venv and SGLang. No hy4gk / hy4pf module may be loaded afterwards;
+   SDK's venv and SGLang. Afterwards no hy4gk / hy4pf module may be loaded, no sys.path entry may name one of the
+   trees the release needed (hy4gk, hy4pf, kaena, a second nkilib), and every nkilib module must come from NKILIB_SRC;
 3. the CPU unit tests of the hand-off plans and the prefill host glue (tools/dsv41/tests): nixl_p3_stage (the release
    push: FP8 records into kv_stage), nixl_p3_plan / nixl_p3_plan_fp8 (the bf16 / FP8-store placements),
    nixl_device_plan, pf_hint_unit.
@@ -20,6 +21,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 MODELS = os.path.join(REPO, "sglang_neuron", "models", "dsv41")
 NOT_PUBLIC = ("hy4gk", "hy4pf")
+NOT_PUBLIC_PATHS = ("hy4gk", "hy4pf", "kaena", "nkilib233")
 
 
 def walk(root):
@@ -56,13 +58,26 @@ def main() -> int:
                 print(f"FAIL import {mod}: {type(e).__name__}: {str(e)[:200]}")
                 bad += 1
         print(f"imported {ok} modules")
+        # nothing outside the public dependency: no non-public package loaded, no path of one on sys.path, and every
+        # nkilib module from NKILIB_SRC (not from an SDK's bundled copy or a second library tree)
         loaded = sorted(m for m in sys.modules if m.split(".")[0] in NOT_PUBLIC)
         if loaded:
             print(f"FAIL non-public packages were imported: {loaded[:6]}")
             bad += 1
+        paths = [q for q in sys.path if any(t in q.lower() for t in NOT_PUBLIC_PATHS)]
+        if paths:
+            print(f"FAIL sys.path has entries of non-public / second library trees: {paths}")
+            bad += 1
         import nkilib
 
-        print(f"nkilib from {os.path.dirname(nkilib.__file__)}")
+        root = os.path.realpath(os.environ.get("NKILIB_SRC", ""))
+        outside = sorted(n for n, m in list(sys.modules.items()) if n.split(".")[0] == "nkilib" and getattr(m, "__file__", None)
+                         and not os.path.realpath(m.__file__).startswith(root + os.sep))
+        if not os.environ.get("NKILIB_SRC") or outside:
+            print(f"FAIL nkilib modules not from NKILIB_SRC ({os.environ.get('NKILIB_SRC')}): {outside[:4]}")
+            bad += 1
+        n_nk = sum(1 for n in sys.modules if n.split(".")[0] == "nkilib")
+        print(f"nkilib: {n_nk} modules, all from {os.path.dirname(nkilib.__file__)}")
     for t, mark in (("nixl_p3_stage", "P3_STAGE PASS"), ("nixl_p3_plan", "P3_PLAN PASS"),
                     ("nixl_p3_plan_fp8", "P3_PLAN_FP8 PASS"), ("nixl_device_plan", "DEVICE_PLAN PASS"),
                     ("pf_hint_unit", "PF_HINT_UNIT PASS")):

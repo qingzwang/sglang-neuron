@@ -2,7 +2,9 @@
 
 Deploys this checkout on BOTH nodes next to the existing deployment (nothing of it is modified), starts the pair
 from it and runs the acceptance tests. Code only moves between machines: weights, stores, the token map, compile
-caches and logs stay where they are. The model code of the branch was gated on one node at rev `bdf4fe1`
+caches and logs stay where they are. This branch (`dsv41-trn2-pd-public-nkilib`) needs, outside the repository, only
+the public nki-library checkout made by `third_party/fetch_nkilib.sh` (section 2); nothing of the release's
+`hy4gk` / `hy4pf` / patched library trees and no second nkilib. Its model code was gated on one node at rev `ff50ee0`
 (`tools/dsv41/README.md`, Expected numbers); later commits touch only `tools/dsv41`.
 
 Names used below: `REPO` = this checkout on the driver; `T` = the install directory, the SAME path on both
@@ -24,9 +26,19 @@ driver and from it on each node, or `scp`. Check the md5 on the node against the
     bash /tmp/sglang-neuron/tools/dsv41/verify/install_clean.sh /tmp/sglang-neuron-dsv41.tgz $T
 
 Expect `INSTALL_OK ... manifest files verified` and the four package hashes
-`dsv41cp eb3fae31 dsv41pf a209ffb3 dsv41gk f0364b81 dsv41serve b7597125` (identical on both nodes and to the
+`dsv41cp eb3fae31 dsv41pf fbb2a0b3 dsv41gk 0e633896 dsv41serve b7597125` (identical on both nodes and to the
 one-node gate). The target must not exist: a second install goes to a new directory (and a new path recompiles).
 Install the same way on the driver, or use `$REPO` there.
+
+Then the kernel library, on each node, to the SAME path on both (e.g. a sibling `$T/nki-library`):
+
+    bash $T/sglang-neuron/tools/dsv41/third_party/fetch_nkilib.sh $T/nki-library
+
+Expect `NKILIB_OK $T/nki-library/src/nkilib_src <pinned commit> patched`. It clones github.com/aws-neuron/nki-library
+(read-only), checks out the pinned commit, applies `nkilib_dsv41.patch` and verifies the patched file's sha256; any
+other state ends in `NKILIB_FAILED` and must not be used. A node without GitHub access: run the script on a machine
+that has it, move the resulting directory (public code only) and run the script again on the node with the same
+target - it then only verifies the commit and the checksum.
 
 ## 3. pd.env (driver and both nodes: the same file)
 
@@ -47,6 +59,7 @@ already the nodes' paths; what has to be set or checked:
 | `DSV41_REF` | `$T/sglang-neuron/tools/dsv41/ref` (holds `kernel.py`; avoids depending on an older copy) |
 | `NEURON_ENV`, `SGLANG_SRC`, `NIXL_OVERLAY` | as the example |
 | `NKILIB_SRC` | both nodes: `<dir>/src/nkilib_src` printed by `tools/dsv41/third_party/fetch_nkilib.sh <dir>` (`NKILIB_OK ... patched`); the same path on both nodes |
+| `HY4GK_SRC`, `KAENA`, `HY4PF_SRC`, `DSV41_EXTRA_PYTHONPATH` | the release's settings for the non-public trees and (SDK 2.34 nodes) the second, 2.33 nkilib: this branch reads none of them. Leave them out; `DSV41_EXTRA_PYTHONPATH` only if the venv lacks a package (never an nkilib). `verify/host_check.py` fails if such a tree is on the path |
 | `PF_CACHE`, `DSV41_CACHE` | leave unset: the defaults `$PF_ROOT/cache_clean` and `$DEC_ROOT/cache/serve_clean` are new, EMPTY directories of this checkout. Do not point them at an existing cache and do not set `PF_CACHE_SRC` / `GK_CACHE_SRC` |
 | `DEVPF`, `DSV41_TESTDATA`, `AGENTX_BENCH`, `EVALDATA` | driver only, for the tests that use them (placeholders may stay on the nodes) |
 

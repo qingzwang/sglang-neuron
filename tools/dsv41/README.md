@@ -37,8 +37,17 @@ reference activations and compile caches are built on each node.
 - Two trn2.48xlarge in one placement with EFA between them (16 EFA interfaces each; `tools/hy4/pd/MANUAL.md` describes
   the instance and EFA setup, which is the same), instance store mounted at the same path on both nodes. Host `vm.max_map_count` well above
   65530 on the prefill node (glibc mmap thresholds), root for the C-state switch in `serve_pd.sh`.
-- The Neuron SDK venv with torch-neuronx 2.14 and NKI 0.7, and an environment script that puts it on `PATH` and sets
-  `SGLANG_PLATFORM=neuron` (`NEURON_ENV`).
+- A Neuron SDK venv and an environment script that puts it on `PATH` and sets `SGLANG_PLATFORM=neuron`
+  (`NEURON_ENV`). Two SDKs are supported by the same checkout:
+  - SDK 2.33: torch-neuronx 2.14.0, NKI 0.7 (the release was built and measured on it);
+  - SDK 2.34: torch-neuronx 2.14.3.1, neuronx-cc 2.29, NKI 0.8, runtime 2.36. The platform's executor-cache /
+    direct-submit / output-buffer patches pin the torch-neuronx functions they wrap; the first commit of this branch
+    lists the hashes of both builds (`sglang_neuron/backend/*`, `release/neuron_sdk.toml`).
+  On either SDK the venv needs, beyond the SDK's own packages: `torch==2.14.0` in the CUDA 13 build (`2.14.0+cu130`)
+  with its `nvidia-*` / `cuda-*` wheels - the NIXL hand-off hook is selected from `torch.version.cuda`, which is
+  `None` on the SDK image's `+cpu` torch, and the prefill server then fails at start; `triton==3.8.0` (SGLang imports
+  it at module level); `py-spy` (optional: the hang-capture scripts). No second nkilib is needed on SDK 2.34: both
+  roles take the kernel library from `NKILIB_SRC` (next item), not from the SDK's bundled copy.
 - SGLang at the revision the platform patches are pinned to (`sglang_neuron/sglang_patches/upstream_pins.json`; the
   release ran `43881a719e`), as `SGLANG_SRC`; the NIXL python overlay (`tools/build_nixl.sh`), as `NIXL_OVERLAY`;
   `deepseek-recipe` installed into `<role root>/env/recipe_pkg` (`pip install --no-deps --target ... deepseek-recipe`).
@@ -200,6 +209,39 @@ compile cache, no engine switch in the environment (`tests_cp/gate_devbox.sh`):
 | 105K cold | 3.610 s |
 | 300 dense ~100K colds | 300/300, no runtime hang report |
 | build proofs | 56/56 engine compile commands carry `--layer-unroll-factor=0`; ENC2 and the `enc` fence in the log; the cand_mask, tail_cand_m_rt, block_list_split and idx_fp8_into kernels in the fresh NKI cache; every module loaded from the install |
+
+### One node: this branch (public nki-library only), 2026-12-10, SDK 2.33
+
+Rev `ff50ee0` (the model code of this branch), installed with `verify/install_clean.sh` into a fresh directory;
+`NKILIB_SRC` = the checkout made by `third_party/fetch_nkilib.sh`; no `hy4gk` / `hy4pf` / patched-library tree and
+no second nkilib on any path (a start-up hook in every test process recorded `sys.path` and the loaded modules:
+1,093 prefill and 144 decode processes, none with a `hy4gk` / `hy4pf` / `kaena` / second-nkilib path or module,
+every nkilib module from `NKILIB_SRC`); fresh compile caches; no engine switch in the environment. The same
+checkout was fetched once more straight from GitHub by the script: identical tree.
+
+Prefill (`tests_cp/gate_devbox.sh`):
+
+| stage | result |
+|---|---|
+| 16 gate prompts, window dumps | bitwise 16/16 against the cp_split11 release build's dumps (logits, win_head, win_tail, dspark_win); first token = reference 16/16 |
+| boundary suite | 24/24 PASS |
+| cached finals 2K / 105K / 1M | 0.273 / 0.287 / 0.503 s (the release checkout on this machine, 12-09: 0.270-0.272 / 0.291 / 0.506) |
+| 105K cold | 3.614 s (release: 3.610) |
+| 300 dense ~100K colds | 300/300, no runtime hang report; per-cold median / p90 3.36 / 3.55 s (release: 3.35 / 3.55) |
+
+Decode (64 local ranks, the GK core: 16 chat prompts greedy with real acceptance at context 1M; then synthetic
+acceptance length 3.51 hand-offs of 16K and 1M positions, 24 steps), this branch against the release branch
+`dsv41-trn2-pd` (rev 530912e with its non-public trees) on the same machine:
+
+| | release 530912e | this branch |
+|---|---|---|
+| 16 prompts: committed tokens, acceptance per slot | - | identical to the release 16/16 (mean acceptance length 3.111, 37 steps, both; lane-gather detector 0) |
+| target program / step, 16K | 47.4 / 55.6 ms | 46.6 / 55.9 ms (a second run from a git worktree: 47.8 / 57.2) |
+| target program / step, 1M | 57.9 / 64.3 ms | 57.9 / 65.2 ms (second run: 58.5 / 65.4) |
+| compiled programs (10 NEFFs) | - | every engine binary and descriptor (378 `.bin`, 304 `.json`) byte-identical to the release's; only the debug-info members differ (buffer names, source paths) |
+
+The target-program times of the two branches differ by run-to-run noise only (three runs of the same bytes span
+46.6-47.8 ms and 57.9-58.5 ms).
 
 ### One node: the cp_split11 release build
 
