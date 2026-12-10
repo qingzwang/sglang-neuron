@@ -33,7 +33,7 @@ f627de5dbce9ca5a65afc46e668987e3  sglang_neuron/models/dsv41/dsv41cp/nrt_prof.py
 338168339b6a8030045c790773a0bec9  sglang_neuron/models/dsv41/dsv41cp/paths.py
 33cb2a5b19e1ec7b3bfb45ee15ee26ce  sglang_neuron/models/dsv41/dsv41cp/programs.py
 5b59eb05ed7c99ed2a45380e52fee350  sglang_neuron/models/dsv41/dsv41cp/step.py
-862c76c0db0b5b8b66dfdfd81705aa96  sglang_neuron/models/dsv41/dsv41cp/tail.py
+4f4847df77d2c52b892fbaa3671f919d  sglang_neuron/models/dsv41/dsv41cp/tail.py
 da629a28417dfdb958cba5e44eb93838  sglang_neuron/models/dsv41/dsv41cp/winhead.py
 6006a8c2f6708d562360f733f255eb7e  sglang_neuron/models/dsv41/dsv41gk/__init__.py
 78a628590dd62b11bc23e31c150587c1  sglang_neuron/models/dsv41/dsv41gk/attn_core.py
@@ -92,7 +92,7 @@ de8b7f29f11551609e8f8ef1dd2c13a9  sglang_neuron/models/dsv41/dsv41pf/kernels/moe
 c46b3b974ffbca0b54725d92beb1e1cb  sglang_neuron/models/dsv41/dsv41pf/kernels/route.py
 f063359434b99c1583e68296a2969ad3  sglang_neuron/models/dsv41/dsv41pf/kernels/sparse_attn.py
 0961d832c3f57de4588f1a8d256e9ff0  sglang_neuron/models/dsv41/dsv41pf/kernels/tail_index.py
-ac2debceaed8140d143fddc95dc0ae90  sglang_neuron/models/dsv41/dsv41pf/layer.py
+54f1e949d5014d4845669e27650d3abc  sglang_neuron/models/dsv41/dsv41pf/layer.py
 f07c4573ef297a1c75416297041baf15  sglang_neuron/models/dsv41/dsv41pf/layout.py
 3bb5628690db550806ff66c9ebacfbaf  sglang_neuron/models/dsv41/dsv41pf/ops.py
 338168339b6a8030045c790773a0bec9  sglang_neuron/models/dsv41/dsv41pf/paths.py
@@ -118,7 +118,7 @@ e068610024385c3daed9879fd3f82787  sglang_neuron/models/dsv41/dsv41serve/worker.p
 b8fc009eb6b1c15d4b0d9d9fc38f5189  sglang_neuron/sglang_patches/kernel_kv_handoff.py
 cc7d2dfa07b1f229416ae737ea876dad  sglang_neuron/sglang_patches/upstream_pins.json
 2b565cd30f689f11de7ab4c7ce7ff41d  tools/dsv41/OPTIMIZATION_LOG.md
-7e2d76de5081a4d411890024b32b31e1  tools/dsv41/README.md
+6a2d953c4433461dc7e626c257f4b225  tools/dsv41/README.md
 d2f20521c42c7d3ca7bceeb74e7cd6b3  tools/dsv41/agentx/agx_ix.py
 23f4a29e4eb4d328852ff95324fee95a  tools/dsv41/agentx/agx_run.sh
 435fda4d1c0dc9b1ea32ce322a5b309a  tools/dsv41/agentx/agx_summary.py
@@ -180,4 +180,4 @@ e8a4848a27218ad965f0cafea03cd7a8  tools/dsv41/verify/PD_RETEST.md
 878943a6d31cc1e0017cf220e6211a43  tools/dsv41/verify/install_clean.sh
 311cf88e2852cd01ff122fd333e6f9bf  tools/dsv41/verify/make_bundle.sh
 00cc9b17ba3c32c4b558481ede5d456a  tools/dsv41/verify/make_manifest.sh
-47ed55c0fe04a7f300fcb1ee4ae1a20d  tools/dsv41/verify/release_defaults.py
+184927b0d09c66cd2f60443ce1ce4907  tools/dsv41/verify/release_defaults.py

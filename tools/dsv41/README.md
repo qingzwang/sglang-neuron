@@ -141,6 +141,7 @@ the old value gives the old path.
 | `DSV41CP_FENCE=enc` | the platform's NEFF-keyed program fence around the encoder sub-chunks |
 | `DSV41CP_CMASK_ONCE=1` | candidate mask built once (cp_split11) |
 | `DSV41PF_BL_SPLIT=1` | split MoE block-list scatter (cp_split11) |
+| `DSV41PF_BL_ORDER=all` | the MoE block list is ordered after the dispatch all-gather (not a release switch: added on this branch, see "SDK 2.34: collectives stall and the ordering fix"; `tail`, `0` = other values) |
 | `DSV41PF_NO_MODULE_REUSE=1` | neuronx-cc `--layer-unroll-factor=0`, the encoder stall fix (cp_split11) |
 | `DSV41PF_{HC,FRONT,SHARED,QB,OPATH,ROUTE,FFN_ACTQ,IFRONT}_NKI=1`, `DSV41PF_MOE_NOPAD=1` | the NKI kernel set of the prefill layers |
 | `DSV41PF_MOE_W8MIX=1` | fp8 routed-expert weights to the PE (lossless) |
@@ -361,6 +362,29 @@ stripped, compared line by line against the release with its non-public trees):
 - prefill KV gather: the two all-gathers are identical; the non-public kernel's unused live-count input, its
   1-element load and two 1x1 allocations are gone.
 Device results of this branch are under "Expected numbers".
+
+## SDK 2.34: collectives stall and the ordering fix
+
+What stalled: on SDK 2.34 (neuronx-cc 2.29, runtime 2.36) the prefill engine stalled in a collective 3 times in about
+4,886 engine calls on the PD pair (`NEURON_RT_EXEC_TIMEOUT` turns a stall into a server restart). Every stall sat on
+the MoE dispatch world all-gather of a layer's FFN (`dsv41pf/layer.py`, `ffn_block`: `xa = comm.world_gather(xq, 0)`).
+
+Mechanism, as far as it was read from the compiled programs: the block-list kernel of the same FFN
+(`kernels/moe.py`, `block_list_split_kernel`: indirect scatter DMAs and LNC core barriers) has no data dependency
+on the gathered rows, so the compiler may run it while the all-gather is in flight. neuronx-cc 2.29 moved the kernel's
+last scatters and core barriers behind the start of that all-gather in the decoder-tail programs (the encoder group
+programs always had the overlap), and the stalls occurred in exactly that overlap. Why the runtime then waits forever
+is inside closed components and was not established.
+
+The fix is an ordering edge, not a change of values: one element of the gathered tensor is compared with +inf (always
+False) and added to the routing weights the block list reads, so the block list can start only when the all-gather
+has completed (`DSV41PF_BL_ORDER`: `all` = every program with the dispatch, the default; `tail` = the decoder tail
+only; `0` = off, the earlier programs). It is a workaround for a compiler / runtime interaction, not a fix of it.
+
+Evidence (PD pair, SDK 2.34, this branch, `DSV41PF_BL_ORDER=all`): 0 stalls in 7,340 engine calls (two valid AgentX
+c16 hours and the full evals); GATE2 on the 16 gate prompts identical; boundary suite 24/24; evals within noise. Cost,
+with / without the edge: cached finals 2K / 105K / 1M 0.282 / 0.296 / 0.514 s against 0.2795 / 0.297 / 0.516 s; 105K
+cold 4.010 against 4.008 s; the 16K encoder group program 174.4 against 174.0 ms.
 
 ## Known issues
 

@@ -117,6 +117,10 @@ ADDED = {"dsv41gk/__init__.py", "dsv41gk/paths.py", "dsv41cp/paths.py", "dsv41pf
 # decode target and drafter programs at 16K and 1M context and for the prefill routed-expert kernel; the KV gather
 # differs by a removed unused input - tools/dsv41/README.md, "Port onto the public nki-library"). The check lists
 # them and still requires every other file to equal the release source.
+# ORDER_FIX: the two files of the MoE block-list ordering edge (DSV41PF_BL_ORDER, default "all"; README "SDK 2.34:
+# collectives stall and the ordering fix"). New code, so not the release source; with DSV41PF_BL_ORDER=0 the programs
+# are the release's. Listed, not compared.
+ORDER_FIX = {"dsv41cp/tail.py", "dsv41pf/layer.py"}
 PORTED = {"dsv41gk/dspark.py", "dsv41gk/dsv41_gk.py", "dsv41gk/engram.py", "dsv41gk/engram_kernel.py",
           "dsv41gk/head_sample.py", "dsv41gk/indexer.py", "dsv41gk/moe.py", "dsv41gk/rows_device.py",
           "dsv41gk/step_kernel.py", "dsv41pf/kernels/__init__.py", "dsv41pf/kernels/coll_kernels.py", "dsv41pf/ops.py"}
@@ -188,7 +192,7 @@ def check(prefill_tree: str, gk_dir: str, serve_dir: str) -> int:
     mine = {}
     for pkg in ("dsv41cp", "dsv41pf", "dsv41gk", "dsv41serve"):
         mine.update(pyfiles(os.path.join(here, pkg), pkg))
-    bad = same = ported = 0
+    bad = same = ported = fixed = 0
     counts = [0, 0, 0]
     for k in sorted(set(rel) | set(mine)):
         if k not in mine:
@@ -202,6 +206,10 @@ def check(prefill_tree: str, gk_dir: str, serve_dir: str) -> int:
         if k in PORTED:
             print("PORTED " + k)
             ported += 1
+            continue
+        if k in ORDER_FIX:
+            print("ORDER_FIX " + k)
+            fixed += 1
             continue
         try:
             want, n = flipped(open(rel[k]).read(), k)
@@ -218,7 +226,7 @@ def check(prefill_tree: str, gk_dir: str, serve_dir: str) -> int:
     print(f"files whose code equals the release source with the listed differences: {same}; allowed differences: "
           f"{sum(counts)} = {counts[0]} default reads (TABLE) + {counts[1]} EXTRA + {counts[2]} path sites and helper "
           f"imports (PATH_EDITS); files changed by the port onto the public nki-library (PORTED, not compared): "
-          f"{ported}; problems: {bad}")
+          f"{ported}; files of the block-list ordering edge (ORDER_FIX, not compared): {fixed}; problems: {bad}")
     print("RELEASE_DEFAULTS_CHECK " + ("PASS" if not bad else "FAIL"))
     return 1 if bad else 0
 

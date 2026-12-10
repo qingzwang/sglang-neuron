@@ -40,6 +40,30 @@ assert MOE_MODE == "ag", "the MoE all-to-all dispatch is disabled (no all-to-all
 MOE_STATS = _os.environ.get("DSV41PF_MOE_STATS") == "1"
 MOE_FP8 = _os.environ.get("DSV41PF_MOE_FP8", "0") == "1"  # FP8 codes + scales for the MoE all-gather (rejected)
 FFN_ACTQ_NKI = _os.environ.get("DSV41PF_FFN_ACTQ_NKI", "1") == "1"  # the ffn front's act_quant as the NKI kernel
+# DSV41PF_BL_ORDER: order the MoE block-list kernel (kernels/moe.py block_list_split_kernel: indirect scatter DMAs and
+# LNC core barriers) AFTER the dispatch world all-gather has completed, instead of leaving the compiler free to run it
+# while that collective is in flight. On SDK 2.34 (neuronx-cc 2.29) the prefill stalled, rarely, in exactly that
+# all-gather with the kernel's last scatters / core barriers in flight (tools/dsv41/README.md, "SDK 2.34: collectives
+# stall and the ordering fix"). The edge is one element of the gathered tensor compared with +inf (always False, also
+# for NaN / inf, and not foldable) added to aff: aff's values are unchanged (x + 0.0), and the block list now reads a
+# value that exists only once the all-gather is complete. No copy, no host wait.
+#   "all" (default): every program with the MoE dispatch, encoder groups and decoder tail (the validated setting);
+#   "tail": only the decoder tail programs (dsv41cp.tail sets the scope);
+#   "0": off (the programs of the releases before this switch).
+BL_ORDER = _os.environ.get("DSV41PF_BL_ORDER", "all")
+if BL_ORDER not in ("0", "tail", "all"):
+    raise ValueError(f"DSV41PF_BL_ORDER={BL_ORDER!r}: set it to 0, tail or all")
+_BL_TAIL = [False]  # set by dsv41cp.tail around its FFN calls (trace time)
+
+
+def bl_order_on() -> bool:
+    return BL_ORDER == "all" or (BL_ORDER == "tail" and _BL_TAIL[0])
+
+
+def after_gather(aff, xa):
+    """aff [n, E] fp32 with an ordering edge on the gathered xa (see DSV41PF_BL_ORDER); values unchanged."""
+    never = torch.gt(xa[:1, :1].float(), float("inf"))  # [1, 1] bool, always False
+    return aff + never.to(aff.dtype)
 
 
 def moe_cap(R, world=64):
@@ -570,6 +594,8 @@ def ffn_block(W, L, cfg, h, pre, st, comm, kern, t, dbg=None):
     first = st["expert0"]  # [1] i64: this rank's first expert
     loc = ia.long() - first  # [n, 6]
     aff = torch.stack([(wa * (loc == e)).sum(-1) for e in range(E)], 1)  # [n, E] fp32
+    if not comm.single and bl_order_on():
+        aff = after_gather(aff, xa)
     moe = kern.moe or moe_torch
     if "moe" in ABLATE:
         y = xa.float() * 0.01

@@ -276,7 +276,11 @@ def tail_group(Ws, role0, cfg, comm, kern, t, h, pre, st, comp, keys, sel, cand,
             cap.append(LY.rb(h.float().mean(1)))
         h, pre, wb = LY.attn_block(W, L_, cfg, h, pre, st, comm, kern, ctx, t, tail=True); _cmask_after(L_, cfg, ctx)  # noqa: E702 (CMASK_ONCE: the L24-36 candidate mask, built once after L20)
         wins.append(wb.index_select(0, st["tail_rows"]))
-        h, pre = ffn(W, L_, cfg, h, pre, st, comm, kern, t)
+        LY._BL_TAIL[0] = True  # DSV41PF_BL_ORDER=tail: the block list after the dispatch all-gather (dsv41pf.layer)
+        try:
+            h, pre = ffn(W, L_, cfg, h, pre, st, comm, kern, t)
+        finally:
+            LY._BL_TAIL[0] = False
     return h, pre, ctx["sel"], ctx["cand"], wins, (torch.cat(cap, -1) if capture else None)
 
 
