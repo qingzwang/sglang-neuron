@@ -24,7 +24,7 @@ from nki.collectives import ReplicaGroup
 from dsv41gk.nk import load_lane_residual_lnc2, load_residual
 from dsv41gk.nk import gather_head_rows as _gather_head_rows
 from dsv41gk.nk import _publish_rows, _publish_lane_half
-from dsv41gk.nk import glm53_mtp_greedy_tail
+from .head_sample import dsv41_head_tail
 from dsv41gk.nk import reset_trace_names, unique_name
 
 from . import attn_front, attn_layer, fq, mhc
@@ -226,7 +226,7 @@ def dsv41_dspark_kernel(
             nisa.dma_copy(dst=trace[7], src=hin)
         nisa.core_barrier(data=trace, cores=(0, 1))
     rows = _gather_head_rows(hin, vocab_group, T_SHARD, H)
-    logits, _tok = glm53_mtp_greedy_tail(hidden_states=rows, gamma=d_norm_w, lm_head_weight_t=lm_head_t,
+    logits, _tok = dsv41_head_tail(hidden_states=rows, gamma=d_norm_w, lm_head_weight_t=lm_head_t,
                                          vocab_base=vocab_base, vocab_replica_group=vocab_group,
                                          vocab_size=vocab_size, eps=eps, emit_logits=True,
                                          logits_out=nl.ndarray((NSLOT * ROWS, V_S), dtype=nl.float32,

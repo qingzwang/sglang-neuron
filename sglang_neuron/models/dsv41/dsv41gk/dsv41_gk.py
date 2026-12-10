@@ -24,7 +24,6 @@ from nki.collectives import ReplicaGroup
 from dsv41gk.nk import load_lane_residual_lnc2, load_residual
 from dsv41gk.nk import gather_head_rows as _gather_head_rows
 from dsv41gk.nk import _publish_rows, _publish_lane_half
-from dsv41gk.nk import glm53_mtp_greedy_tail
 from dsv41gk.nk import reset_trace_names, unique_name
 
 from . import attn_layer, engram, indexer, mhc, rows_device

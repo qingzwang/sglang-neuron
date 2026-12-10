@@ -21,9 +21,9 @@ from nkilib.models.glm53_trn2.giga_kernel.core.attention.mla_tkg.mla_proj_primit
 )
 # ---- indexer: the global top-k merge of the per-lane candidates
 from nkilib.models.glm53_trn2.giga_kernel.core.attention.indexer_tkg.indexer_topk_merge import indexer_topk_merge  # noqa: F401
-# ---- head: RMSNorm + LM head + argmax / sampling tail
-from hy4gk.nkilib.models.glm53.core.mtp_tail import mtp_greedy_tail  # noqa: F401
-from hy4gk.nkilib.models.glm53.core.mtp_tail.mtp_greedy_tail import glm53_mtp_greedy_tail  # noqa: F401
+# ---- head: the library tail's stages (norm, LM head transposes, local / global argmax); head_sample.py composes them
+# with the GK's sampling and filter
+from nkilib.models.glm53_trn2.giga_kernel.core.mtp_tail import mtp_greedy_tail  # noqa: F401
 # ---- residual lanes and row publication at LNC2
 from hy4gk.nkilib.models.glm53.experimental.trn2.residual_stream import load_lane_residual_lnc2, load_residual  # noqa: F401
 from hy4gk.nkilib.models.glm53.experimental.trn2.mtp import _gather_head_rows as gather_head_rows  # noqa: F401
