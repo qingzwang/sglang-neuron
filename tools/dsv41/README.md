@@ -244,6 +244,27 @@ acceptance length 3.51 hand-offs of 16K and 1M positions, 24 steps), this branch
 The target-program times of the two branches differ by run-to-run noise only (three runs of the same bytes span
 46.6-47.8 ms and 57.9-58.5 ms).
 
+### One node: the ordering edge and the fp32 sort on SDK 2.33 (2026-12-10)
+
+Clean installs, fresh compile caches, public dependency only, no engine switch (so `DSV41PF_BL_ORDER=all`). Rev
+`af09332` = this branch with the ordering edge; rev `16a72b2` adds the fp32 sort. "before" = rev `ff50ee0`, the table
+above.
+
+| | before (ff50ee0) | ordering edge (af09332) | + fp32 sort (16a72b2) |
+|---|---|---|---|
+| 16 gate prompts against the cp_split11 dumps | bitwise 16/16 | bitwise 16/16 | bitwise 16/16 |
+| boundary suite | 24/24 | 24/24 | not re-run (same programs as af09332) |
+| cached finals 2K / 105K / 1M | 0.273 / 0.287 / 0.503 s | 0.274 / 0.290 / 0.505 s | 0.275 / 0.288 / 0.502 s |
+| 105K cold | 3.614 s | 3.623 s | 3.622 s |
+| 16K encoder group programs (`cp_e2grp16384` / `cp_e2g1416384`) | 160.1 / 161.5 ms | 161.9 / 161.3 ms | 159.7 / 160.7 ms |
+| 300 dense ~100K colds, median / p90 | 300/300, 3.36 / 3.55 s | 300/300, 3.37 / 3.57 s, no hang report | not re-run |
+
+The edge changes 46 of the 443 compiled programs of the gate on SDK 2.33 (those with the MoE dispatch); outputs stay
+bitwise. The fp32 sort changes none: all 76 programs of its run (16 prompts, finals, cold) are byte-identical, debug
+info aside, to rev af09332's - torch-neuronx 2.14.3.0 already lowered the int32 sort the same way. Its column is
+therefore a second measurement of the same programs, and the two columns show the run-to-run spread (the release
+checkout measured 161.3 / 162.5 ms and 3.610 s on this machine).
+
 ### One node: the cp_split11 release build
 
 Prefill engine cp_split11, release configuration, 1M context (cp_split10 in parentheses):
@@ -363,7 +384,19 @@ stripped, compared line by line against the release with its non-public trees):
   1-element load and two 1x1 allocations are gone.
 Device results of this branch are under "Expected numbers".
 
-## SDK 2.34: collectives stall and the ordering fix
+## SDK 2.34: the three changes
+
+The same checkout runs on SDK 2.33 and 2.34. Three changes of this branch exist because of 2.34; each is listed with
+its cause and its measured effect. The SDK 2.33 one-node results with them are under "Expected numbers".
+
+### The torch-neuronx pins
+
+Cause: the platform's executor-cache, direct-submit and output-buffer patches pin (by hash) the torch-neuronx
+functions they wrap; the 2.34 build (2.14.3.1) changed those functions without changing the protocol the patches
+rely on. Change: each pin lists the hashes of both builds (the first commit of this branch). Effect: the platform
+starts on both SDKs; without it the patches refuse the 2.34 build.
+
+### SDK 2.34: collectives stall and the ordering fix
 
 What stalled: on SDK 2.34 (neuronx-cc 2.29, runtime 2.36) the prefill engine stalled in a collective 3 times in about
 4,886 engine calls on the PD pair (`NEURON_RT_EXEC_TIMEOUT` turns a stall into a server restart). Every stall sat on
@@ -385,6 +418,17 @@ Evidence (PD pair, SDK 2.34, this branch, `DSV41PF_BL_ORDER=all`): 0 stalls in 7
 c16 hours and the full evals); GATE2 on the 16 gate prompts identical; boundary suite 24/24; evals within noise. Cost,
 with / without the edge: cached finals 2K / 105K / 1M 0.282 / 0.296 / 0.514 s against 0.2795 / 0.297 / 0.516 s; 105K
 cold 4.010 against 4.008 s; the 16K encoder group program 174.4 against 174.0 ms.
+
+### The fp32 sort in the indexer re-rank
+
+Cause: torch-neuronx 2.14.3.1 lowers every int32 / int64 device sort or top-k to an NKI bitonic radix sort over the
+flattened tensor (2^19 elements here, 2-3 passes, each followed by a gather of that size), where 2.14.3.0 used the
+compiler's TopK. The indexer re-rank (`dsv41pf/kernels/__init__.py`, `rerank_fp32`) sorted int32 positions twice
+per index layer, which made the 16K encoder group programs 13-15 ms slower and the 105K cold prefill 11 % slower on
+SDK 2.34. Change: the two sorts run on fp32 copies and cast back (positions are below 2^24 and the padding value
+is 2^30, so every value is exact; only sorted values are used; a CPU check against the int32 form found no
+difference). Effect on the SDK 2.34 prefill node: `cp_e2grp16384` 174.4 -> 158.0 ms, `cp_e2g1416384` 178.0 -> 162.6
+ms, 105K cold 4.010 -> 3.658 s (SDK 2.33: 3.610 s), finals unchanged, GATE2 on the 16 gate prompts identical.
 
 ## Known issues
 

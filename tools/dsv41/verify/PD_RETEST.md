@@ -4,8 +4,9 @@ Deploys this checkout on BOTH nodes next to the existing deployment (nothing of 
 from it and runs the acceptance tests. Code only moves between machines: weights, stores, the token map, compile
 caches and logs stay where they are. This branch (`dsv41-trn2-pd-public-nkilib`) needs, outside the repository, only
 the public nki-library checkout made by `third_party/fetch_nkilib.sh` (section 2); nothing of the release's
-`hy4gk` / `hy4pf` / patched library trees and no second nkilib. Its model code was gated on one node at rev `ff50ee0`
-(`tools/dsv41/README.md`, Expected numbers); later commits touch only `tools/dsv41`.
+`hy4gk` / `hy4pf` / patched library trees and no second nkilib. Its model code was gated on one node at revs
+`ff50ee0`, `af09332` (the ordering edge) and `16a72b2` (the fp32 sort; `tools/dsv41/README.md`, Expected numbers);
+later commits touch only `tools/dsv41`.
 
 Names used below: `REPO` = this checkout on the driver; `T` = the install directory, the SAME path on both
 nodes: a new sibling of the existing deployment directory on the instance store, named `dsv41_clean` (a name starting
@@ -26,7 +27,7 @@ driver and from it on each node, or `scp`. Check the md5 on the node against the
     bash /tmp/sglang-neuron/tools/dsv41/verify/install_clean.sh /tmp/sglang-neuron-dsv41.tgz $T
 
 Expect `INSTALL_OK ... manifest files verified` and the four package hashes
-`dsv41cp eb3fae31 dsv41pf fbb2a0b3 dsv41gk 0e633896 dsv41serve b7597125` (identical on both nodes and to the
+`dsv41cp 336ee2f5 dsv41pf 47662b09 dsv41gk 0e633896 dsv41serve b7597125` (identical on both nodes and to the
 one-node gate). The target must not exist: a second install goes to a new directory (and a new path recompiles).
 Install the same way on the driver, or use `$REPO` there.
 
