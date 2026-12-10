@@ -42,12 +42,14 @@ reference activations and compile caches are built on each node.
 - SGLang at the revision the platform patches are pinned to (`sglang_neuron/sglang_patches/upstream_pins.json`; the
   release ran `43881a719e`), as `SGLANG_SRC`; the NIXL python overlay (`tools/build_nixl.sh`), as `NIXL_OVERLAY`;
   `deepseek-recipe` installed into `<role root>/env/recipe_pkg` (`pip install --no-deps --target ... deepseek-recipe`).
-- Kernel libraries the engines import and this repository does not carry:
-  - decode: the `hy4gk` package (its vendored `nkilib`: MoE, MTP tail, mHC / residual helpers) as `HY4GK_SRC`, and
-    the public NKI kernel library (github.com/aws-neuron/nki-library, Apache-2.0) at the pinned commit, fetched by
-    `third_party/fetch_nkilib.sh <dir>` and named by `NKILIB_SRC` (`<dir>/src/nkilib_src`; for
-    `nkilib.models.glm53_trn2...indexer_topk_merge`). It is installed, not copied into this repository;
-  - prefill: `hy4pf` (`hy4pf.glm_kernels.tp_pieces_gather`) as `HY4PF_SRC`; `nkilib` from the venv.
+- The one kernel library the engines import and this repository does not carry: the public NKI kernel library
+  (github.com/aws-neuron/nki-library, Apache-2.0) at a pinned commit, with this branch's patch to one of its files.
+  `third_party/fetch_nkilib.sh <dir>` clones it, applies `third_party/nkilib_dsv41.patch`, verifies the patched
+  file's checksum and prints `NKILIB_OK <dir>/src/nkilib_src ...`; that directory is `NKILIB_SRC` in `pd.env`, for
+  both roles (it goes on `PYTHONPATH` ahead of the nkilib an SDK bundles, so both roles and every SDK use the same
+  library). It is installed, not copied into this repository. What is used from it: `dsv41gk/nk.py` lists every
+  decode name; the prefill uses `nkilib.core.moe.moe_cte` (shard-on-I blockwise helpers) and three utilities.
+  See "Port onto the public nki-library".
 - Node-local data, each named by a variable of `pd.env` (the engines have no built-in paths: every location is read
   from the environment through each package's `paths.py`, and an unset variable raises an error that names it):
   - `MODEL_DIR`: the checkpoint (the engines also accept `DSV41_MODEL`; the scripts export both);
@@ -287,12 +289,36 @@ bitwise to cp_split10 on the 16 gate prompts):
 2. `verify/host_check.py` (after `source pd/node_env.sh <role>`), and where the release trees exist:
    `python verify/release_defaults.py check <cp_split11 tree> <cand_1208 dsv41gk dir> <dsv41serve dir>`: the code of
    this checkout (syntax trees without docstrings; comments were rewritten) equals the release sources with three
-   listed sets of differences and nothing else: 41 release values as defaults, 1 companion edit, 53 path sites and
-   helper imports.
+   listed sets of differences and nothing else (release values as defaults, 1 companion edit, path sites and helper
+   imports), except the 12 files the port onto the public nki-library changed (listed as PORTED, proven by kernel
+   IR instead: next section).
 3. One node: `REF_WDIR=<cp_split11 dumps of the 16 gate prompts> tests_cp/gate_devbox.sh` with a FRESH compile cache
    (`DEVPF`): bitwise 16/16, then the boundary suite, finals, cold and stress stages. No engine switch is passed:
    only paths.
 4. PD pair: `pd/fresh_pd.sh`, probes and dense colds, `evals/evals_pd.sh`, `agentx/agx_run.sh`.
+
+## Port onto the public nki-library
+
+The release (branch `dsv41-trn2-pd`) imported kernel code from two packages that are not public (`hy4gk`: a kernel
+library branch; `hy4pf`: one gather kernel) and from a patched library tree. This branch imports only the public
+nki-library at the pinned commit (`third_party/fetch_nkilib.sh`), plus its own code:
+
+| piece | release | this branch |
+|---|---|---|
+| decode: utilities, attention projection primitives, indexer top-k merge, router helpers, residual-lane exchange, head-row gather, the head tail's stages | non-public library branch | the public library (`dsv41gk/nk.py` binds each name) |
+| decode: head tail with sampling / filter | non-public library file with the GK's sampling added | `dsv41gk/head_sample.py`: the public tail's stages composed with the GK's sampling |
+| decode: row publication, residual tile loads | non-public helpers | `dsv41gk/lanes.py` (GK code) |
+| decode: expert MLPs | the non-public library's all-expert entry with the GK's edits | `dsv41gk/expert_mlp.py` (GK code: the all-expert loop for this configuration) on the public library's MoE building blocks; the GK's edits to the library's gate/up projection are `third_party/nkilib_dsv41.patch` (one file); `dsv41gk/w8a8_quant.py` |
+| prefill: routed-expert helpers | the SDK 2.33 venv's nkilib | the public library at the pin |
+| prefill: KV world gather | a non-public gather kernel | `dsv41pf/kernels/coll_kernels.cp_tp_gather_kernel` (engine code) |
+
+Proof that the device programs are the release's (host only, traced kernel IR before neuronx-cc, source locations
+stripped, compared line by line against the release with its non-public trees):
+- decode target program and drafter program, context 16K and 1M: identical (625,566 / 637,504 and 30,543 lines);
+- prefill routed-expert kernel (T = 512 and 16384): identical (5,198 / 6,190 lines);
+- prefill KV gather: the two all-gathers are identical; the non-public kernel's unused live-count input, its
+  1-element load and two 1x1 allocations are gone.
+Device results of this branch are under "Expected numbers".
 
 ## Known issues
 
@@ -303,8 +329,6 @@ bitwise to cp_split10 on the 16 gate prompts):
   counts out-of-range gathered positions every call), not root-caused.
 - KL against the exact CPU reference on some single prompts is higher than with the cp_split9 kernels while every
   kernel is closer to fp64 than the path it replaced; accuracy is gated on the PD evals.
-- `hy4gk` and `hy4pf` are external to this repository and not public (Prerequisites); the port onto the public
-  nki-library is in progress on this branch.
 - A new checkout path or any kernel source change recompiles every program on the first start.
 - Proving on a node that the prefill programs were compiled without module reuse: use the preserved neuronx-cc
   command lines (`--layer-unroll-factor=0`) or the size of the large layer-program NEFFs (an unrolled single-module

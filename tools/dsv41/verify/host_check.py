@@ -1,12 +1,12 @@
 """host_check.py [--no-import]: the checks of a DSv4.1 checkout that need no NeuronCore (CPU only, a few minutes).
 
-    source tools/dsv41/pd/node_env.sh prefill || exit 1   # or decode: the role's PYTHONPATH (venv, SGLang, hy4pf / hy4gk + the public nki-library)
+    source tools/dsv41/pd/node_env.sh prefill || exit 1   # or decode: the role's PYTHONPATH (venv, SGLang, the public nki-library checkout)
     python tools/dsv41/verify/host_check.py
 
 1. every *.py under sglang_neuron/models/dsv41 and tools/dsv41 compiles;
-2. every module of dsv41gk / dsv41cp / dsv41pf / dsv41serve imports (TORCH_DEVICE_BACKEND_AUTOLOAD=0). A module whose
-   import needs a package of the other role's environment (hy4gk, hy4pf, the patched nkilib) is reported as SKIP, any
-   other failure as FAIL;
+2. every module of dsv41gk / dsv41cp / dsv41pf / dsv41serve imports (TORCH_DEVICE_BACKEND_AUTOLOAD=0), under either
+   role's environment: both have the same kernel library (NKILIB_SRC) and nothing else outside this repository, the
+   SDK's venv and SGLang. No hy4gk / hy4pf module may be loaded afterwards;
 3. the CPU unit tests of the hand-off plans and the prefill host glue (tools/dsv41/tests): nixl_p3_stage (the release
    push: FP8 records into kv_stage), nixl_p3_plan / nixl_p3_plan_fp8 (the bf16 / FP8-store placements),
    nixl_device_plan, pf_hint_unit.
@@ -19,7 +19,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 MODELS = os.path.join(REPO, "sglang_neuron", "models", "dsv41")
-OTHER_ROLE = ("hy4gk", "hy4pf", "nkilib.models")
+NOT_PUBLIC = ("hy4gk", "hy4pf")
 
 
 def walk(root):
@@ -45,24 +45,24 @@ def main() -> int:
     if "--no-import" not in sys.argv:
         os.environ.setdefault("TORCH_DEVICE_BACKEND_AUTOLOAD", "0")
         sys.path.insert(0, MODELS)
-        ok = skip = 0
+        ok = 0
         for p in walk(MODELS):
             mod = os.path.relpath(p, MODELS)[:-3].replace(os.sep, ".")
             mod = mod[:-9] if mod.endswith(".__init__") else mod
             try:
                 importlib.import_module(mod)
                 ok += 1
-            except ModuleNotFoundError as e:
-                if e.name and e.name.startswith(OTHER_ROLE):
-                    print(f"SKIP import {mod}: needs {e.name}")
-                    skip += 1
-                else:
-                    print(f"FAIL import {mod}: {e}")
-                    bad += 1
             except Exception as e:  # noqa: BLE001 - reported
                 print(f"FAIL import {mod}: {type(e).__name__}: {str(e)[:200]}")
                 bad += 1
-        print(f"imported {ok} modules, skipped {skip}")
+        print(f"imported {ok} modules")
+        loaded = sorted(m for m in sys.modules if m.split(".")[0] in NOT_PUBLIC)
+        if loaded:
+            print(f"FAIL non-public packages were imported: {loaded[:6]}")
+            bad += 1
+        import nkilib
+
+        print(f"nkilib from {os.path.dirname(nkilib.__file__)}")
     for t, mark in (("nixl_p3_stage", "P3_STAGE PASS"), ("nixl_p3_plan", "P3_PLAN PASS"),
                     ("nixl_p3_plan_fp8", "P3_PLAN_FP8 PASS"), ("nixl_device_plan", "DEVICE_PLAN PASS"),
                     ("pf_hint_unit", "PF_HINT_UNIT PASS")):

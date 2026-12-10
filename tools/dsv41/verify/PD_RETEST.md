@@ -45,7 +45,8 @@ already the nodes' paths; what has to be set or checked:
 | `DSV41_STORE` | the decode node's stores (example value); on the prefill node the variable only has to be set |
 | `MODEL_DIR`, `DSV41_HF_INFERENCE` | as the example; both exist on both nodes |
 | `DSV41_REF` | `$T/sglang-neuron/tools/dsv41/ref` (holds `kernel.py`; avoids depending on an older copy) |
-| `NEURON_ENV`, `SGLANG_SRC`, `NIXL_OVERLAY`, `HY4GK_SRC`, `NKILIB_SRC` (decode), `HY4PF_SRC` (prefill) | as the example |
+| `NEURON_ENV`, `SGLANG_SRC`, `NIXL_OVERLAY` | as the example |
+| `NKILIB_SRC` | both nodes: `<dir>/src/nkilib_src` printed by `tools/dsv41/third_party/fetch_nkilib.sh <dir>` (`NKILIB_OK ... patched`); the same path on both nodes |
 | `PF_CACHE`, `DSV41_CACHE` | leave unset: the defaults `$PF_ROOT/cache_clean` and `$DEC_ROOT/cache/serve_clean` are new, EMPTY directories of this checkout. Do not point them at an existing cache and do not set `PF_CACHE_SRC` / `GK_CACHE_SRC` |
 | `DEVPF`, `DSV41_TESTDATA`, `AGENTX_BENCH`, `EVALDATA` | driver only, for the tests that use them (placeholders may stay on the nodes) |
 

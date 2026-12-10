@@ -14,8 +14,9 @@ For every released *.py the check applies to the release source, and nothing els
      environment and has no built-in path), plus the helper's import line;
 and compares the result with this checkout's file as CODE: the two abstract syntax trees with every docstring removed
 must be equal (comments are not part of the tree). So comments and docstrings may differ from the release sources
-(they were rewritten), and every other token may not, outside the three listed sets. It lists REMOVED release modules
-and files only this checkout has (ADDED), prints the number of allowed differences, and fails on anything else.
+(they were rewritten), and every other token may not, outside the three listed sets. It lists REMOVED release modules,
+files only this checkout has (ADDED) and the files the port onto the public nki-library changed (PORTED: not compared,
+see the set's comment), prints the number of allowed differences, and fails on anything else.
 Host only (ast), no device.
 
 TABLE: name -> (release source default, release value = this checkout's default). The release value is the one the
@@ -104,8 +105,21 @@ PATH_EDITS += [
 ]
 
 # release modules this checkout does not carry (unreachable from the serving entry points and the kept tests)
-REMOVED = {"dsv41serve/pd.py", "dsv41pf/server.py", "dsv41pf/compare.py", "dsv41pf/kernels/skew.py"}
-ADDED = {"dsv41gk/__init__.py", "dsv41gk/paths.py", "dsv41cp/paths.py", "dsv41pf/paths.py", "dsv41serve/paths.py"}
+REMOVED = {"dsv41serve/pd.py", "dsv41pf/server.py", "dsv41pf/compare.py", "dsv41pf/kernels/skew.py",
+           "dsv41pf/kernels/moe_wo.py"}  # moe_wo: a switched-off timing experiment, removed with the port
+ADDED = {"dsv41gk/__init__.py", "dsv41gk/paths.py", "dsv41cp/paths.py", "dsv41pf/paths.py", "dsv41serve/paths.py",
+         # the port onto the public nki-library: the binding module and the GK's / engine's own kernel code
+         "dsv41gk/nk.py", "dsv41gk/lanes.py", "dsv41gk/expert_mlp.py", "dsv41gk/w8a8_quant.py"}
+# PORTED: files the port onto the public nki-library changed (the kernel-library imports go through dsv41gk/nk.py;
+# the head tail, the residual-lane helpers, the expert MLP driver and the prefill's KV gather are this repository's
+# code now). Their code is NOT the release source any more, so the rule above cannot hold for them; what was proven
+# instead is that the kernels they build are the release's device programs (traced kernel IR identical for the
+# decode target and drafter programs at 16K and 1M context and for the prefill routed-expert kernel; the KV gather
+# differs by a removed unused input - tools/dsv41/README.md, "Port onto the public nki-library"). The check lists
+# them and still requires every other file to equal the release source.
+PORTED = {"dsv41gk/dspark.py", "dsv41gk/dsv41_gk.py", "dsv41gk/engram.py", "dsv41gk/engram_kernel.py",
+          "dsv41gk/head_sample.py", "dsv41gk/indexer.py", "dsv41gk/moe.py", "dsv41gk/rows_device.py",
+          "dsv41gk/step_kernel.py", "dsv41pf/kernels/__init__.py", "dsv41pf/kernels/coll_kernels.py", "dsv41pf/ops.py"}
 
 
 def flipped(text: str, rel: str):
@@ -174,7 +188,7 @@ def check(prefill_tree: str, gk_dir: str, serve_dir: str) -> int:
     mine = {}
     for pkg in ("dsv41cp", "dsv41pf", "dsv41gk", "dsv41serve"):
         mine.update(pyfiles(os.path.join(here, pkg), pkg))
-    bad = same = 0
+    bad = same = ported = 0
     counts = [0, 0, 0]
     for k in sorted(set(rel) | set(mine)):
         if k not in mine:
@@ -184,6 +198,10 @@ def check(prefill_tree: str, gk_dir: str, serve_dir: str) -> int:
         if k not in rel:
             print(("ADDED " if k in ADDED else "UNEXPECTED ") + k)
             bad += k not in ADDED
+            continue
+        if k in PORTED:
+            print("PORTED " + k)
+            ported += 1
             continue
         try:
             want, n = flipped(open(rel[k]).read(), k)
@@ -199,7 +217,8 @@ def check(prefill_tree: str, gk_dir: str, serve_dir: str) -> int:
             same += 1
     print(f"files whose code equals the release source with the listed differences: {same}; allowed differences: "
           f"{sum(counts)} = {counts[0]} default reads (TABLE) + {counts[1]} EXTRA + {counts[2]} path sites and helper "
-          f"imports (PATH_EDITS); problems: {bad}")
+          f"imports (PATH_EDITS); files changed by the port onto the public nki-library (PORTED, not compared): "
+          f"{ported}; problems: {bad}")
     print("RELEASE_DEFAULTS_CHECK " + ("PASS" if not bad else "FAIL"))
     return 1 if bad else 0
 
