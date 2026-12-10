@@ -281,7 +281,11 @@ def rerank_fp32(cand, q, keys, w, bound, k=512, lower=None, score=None):
     position: score = sum_h w[h] * relu(q[h] . key) with q / keys / w as given (bf16 values), every product and sum in
     FP32 (the rule agreed with the decode GK's indexer). Positions > bound (canonical early-row candidates) are
     ineligible; a row with fewer than k eligible keys gets -1 in the rest. Returns int32 [R, k] in ascending position."""
-    pos = torch.sort(cand.to(torch.int32), dim=-1).values  # ascending: XLA's top-k keeps the lower index on ties
+    # the sorts run on fp32 copies (positions < 2**24 and 1 << 30 are exact in fp32; only the values are used):
+    # torch-neuronx 2.14.3.1 (SDK 2.34) lowers every int32 / int64 device sort to an NKI bitonic radix sort over the
+    # flattened [R, C] (2-3 passes of 2**19 elements, each followed by a gather), where 2.14.3.0 used the compiler
+    # TopK; an fp32 sort takes the compiler TopK on both
+    pos = torch.sort(cand.to(torch.float32), dim=-1).values.to(torch.int32)  # ascending
     ok = ((pos >= 0) if lower is None else (pos >= lower.to(torch.int32)[:, None])) & (pos <= bound.to(torch.int32)[:, None])
     kc = keys.index_select(0, pos.clamp(min=0).reshape(-1).to(torch.int64)).reshape(pos.shape[0], pos.shape[1], -1)
     if score is not None:  # (A1) the same scores from a row-count-independent kernel
@@ -296,7 +300,7 @@ def rerank_fp32(cand, q, keys, w, bound, k=512, lower=None, score=None):
     s = torch.where(ok, s, torch.full_like(s, float("-inf")))
     v, j = s.topk(k, dim=-1)
     sel = torch.where(v > float("-inf"), pos.gather(1, j), torch.full_like(j, -1, dtype=torch.int32))
-    srt = torch.sort(torch.where(sel >= 0, sel, torch.full_like(sel, 1 << 30)), dim=-1).values
+    srt = torch.sort(torch.where(sel >= 0, sel, torch.full_like(sel, 1 << 30)).to(torch.float32), dim=-1).values.to(torch.int32)
     return torch.where(srt >= (1 << 30), torch.full_like(srt, -1), srt).to(torch.int32)
 
 

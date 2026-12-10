@@ -73,7 +73,7 @@ d41d8cd98f00b204e9800998ecf8427e  sglang_neuron/models/dsv41/dsv41pf/__init__.py
 52a8f4e12a60ee9b9acb0c1849be8f82  sglang_neuron/models/dsv41/dsv41pf/dist.py
 aff31da6f0f1b019df94bdb297e991f3  sglang_neuron/models/dsv41/dsv41pf/engine.py
 c715f21295370cf29138c29f3c132bb2  sglang_neuron/models/dsv41/dsv41pf/host.py
-32199b65c459bb3381006efdf22f07f0  sglang_neuron/models/dsv41/dsv41pf/kernels/__init__.py
+25444c0116ea02d12453e935ff320d33  sglang_neuron/models/dsv41/dsv41pf/kernels/__init__.py
 22bbcbed89b3f78efdd216ba0de8c32d  sglang_neuron/models/dsv41/dsv41pf/kernels/a1_fix.py
 208f66ad80cb18891c2ff9e366fc393d  sglang_neuron/models/dsv41/dsv41pf/kernels/actq.py
 79623012b77b254c2cd6dc61fbd3ac18  sglang_neuron/models/dsv41/dsv41pf/kernels/attn_front.py
@@ -180,4 +180,4 @@ e8a4848a27218ad965f0cafea03cd7a8  tools/dsv41/verify/PD_RETEST.md
 878943a6d31cc1e0017cf220e6211a43  tools/dsv41/verify/install_clean.sh
 311cf88e2852cd01ff122fd333e6f9bf  tools/dsv41/verify/make_bundle.sh
 00cc9b17ba3c32c4b558481ede5d456a  tools/dsv41/verify/make_manifest.sh
-184927b0d09c66cd2f60443ce1ce4907  tools/dsv41/verify/release_defaults.py
+092f04de45f063ded7bcdc4c97be4cf1  tools/dsv41/verify/release_defaults.py

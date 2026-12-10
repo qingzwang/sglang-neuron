@@ -121,6 +121,8 @@ ADDED = {"dsv41gk/__init__.py", "dsv41gk/paths.py", "dsv41cp/paths.py", "dsv41pf
 # collectives stall and the ordering fix"). New code, so not the release source; with DSV41PF_BL_ORDER=0 the programs
 # are the release's. Listed, not compared.
 ORDER_FIX = {"dsv41cp/tail.py", "dsv41pf/layer.py"}
+# SORT_FP32: rerank_fp32 (dsv41pf/kernels/__init__.py, already PORTED) sorts fp32 copies of its int32 positions (README
+# "SDK 2.34"); same values, see there.
 PORTED = {"dsv41gk/dspark.py", "dsv41gk/dsv41_gk.py", "dsv41gk/engram.py", "dsv41gk/engram_kernel.py",
           "dsv41gk/head_sample.py", "dsv41gk/indexer.py", "dsv41gk/moe.py", "dsv41gk/rows_device.py",
           "dsv41gk/step_kernel.py", "dsv41pf/kernels/__init__.py", "dsv41pf/kernels/coll_kernels.py", "dsv41pf/ops.py"}
