@@ -36,15 +36,9 @@ import nki.isa as nisa
 import nki.language as nl
 from nki.collectives import ReplicaGroup
 
-from dsv41gk.nk import moe_tkg
+from dsv41gk.expert_mlp import expert_rows_lnc2
 from dsv41gk.nk import mlp_tkg_gate_up_projection as _gate_up_proj
 from dsv41gk.nk import w8a8_quant as _w8a8_mod
-from dsv41gk.nk import (
-    ActFnType,
-    DtypeMode,
-    ExpertAffinityScaleMode,
-    MoEAllToAllVStrategy,
-)
 from dsv41gk.nk import DeepseekV3RouterShape
 from dsv41gk.nk import (
     _add_selection_bias,
@@ -60,7 +54,6 @@ from dsv41gk.nk import unique_name
 
 import os as _os
 from dsv41gk.nk import mlp_tkg_down_projection as _down_mod
-from dsv41gk.nk import all_expert_impl as _all_expert_mod
 
 _ERROR_PREFIX = "[DSv4.1 MoE Decode Layer]"
 
@@ -161,51 +154,32 @@ def _expert_used_regs(affinities_ep, rank_id, E_L, T):
     return regs
 
 
-def _with_expert_hook(fn, hook):
-    """Run fn() with ``hook()`` emitted at the start of every expert of the all-expert loop (perf: background work
-    interleaved into the expert pipeline)."""
-    orig = _all_expert_mod._select_expert_params
-
-    def _sel(*a, **k):
+def _on_expert(hook):
+    """The per-expert callback of the expert loop: ``hook()`` (perf: background work interleaved into the expert
+    pipeline) and the expert whose gate/up weights load next (the weight-DMA skip)."""
+    def _cb(e):
         if hook is not None:
             hook()
-        _SKIP["cur"] = a[1]  # (params, expertIdx, ...): the expert whose gate/up weights load next
-        return orig(*a, **k)
-    _all_expert_mod._select_expert_params = _sel
-    try:
-        return fn()
-    finally:
-        _all_expert_mod._select_expert_params = orig
+        _SKIP["cur"] = e
+    return _cb
 
 
 def _with_weight_queues(fn):
     """Run fn() with the routed down / gate-up weight loads on the queues chosen by DSV41_PERF_DOWN_DMA /
     DSV41_PERF_GU_DMA (perf experiments; default: unchanged)."""
     dm, gm = _os.environ.get("DSV41_PERF_DOWN_DMA", ""), _os.environ.get("DSV41_PERF_GU_DMA", "")
-    split = int(_os.environ.get("DSV41_PERF_GU_SPLIT", "1"))
-    C = _gate_up_proj.MLPTKGConstants
-    saved = (_down_mod.nisa, _gate_up_proj.nisa, C.__dict__["calculate_gate_up_tiles"])
+    saved = (_down_mod.nisa, _gate_up_proj.nisa)
     bc = _os.environ.get("DSV41_PERF_SCALE_BCAST", "1") == "1"
     if dm or bc:
         _down_mod.nisa = _WeightDmaProxy(dm, bc)
     if gm or bc or _SKIP_ON:
         _gate_up_proj.nisa = _WeightDmaProxy(gm, bc, skip=_SKIP_ON)
-    if split > 1:  # gate and up weight tiles in separate rings (split x the full ring), up loads need not wait gate
-        orig = saved[2].__func__
-
-        def _tiles(params, dims, sbm, share_memory_scope=False):
-            t = orig(params, dims, sbm, share_memory_scope)
-            if sbm.is_auto_alloc():
-                t = type(t)(HTile=t.HTile, num_allocated_w_tile=t.num_allocated_w_tile * split,
-                            last_accessed_addr=t.last_accessed_addr, up_psum_base_bank=t.up_psum_base_bank,
-                            I_shard_size=t.I_shard_size)
-            return t
-        C.calculate_gate_up_tiles = staticmethod(_tiles)
     try:
         return fn()
     finally:
-        _down_mod.nisa, _gate_up_proj.nisa = saved[:2]
-        C.calculate_gate_up_tiles = saved[2]
+        _down_mod.nisa, _gate_up_proj.nisa = saved
+
+
 _P_MAX = 128
 _PE_COLUMN_TILE_32 = 32
 _PE_COLUMN_TILE_64 = 64
@@ -454,33 +428,12 @@ def _prefetch_first_expert(routed_gate_up_weights, H, n_chunks):
 
 
 def _row_moe_tkg_lnc2(hidden_sb, gate_up, gate_up_scale, down, down_scale, affinities, expert_index, rank_id,
-                      swiglu_limit: float):
-    """moe_tkg all-expert row-FP8 on this PNC's [H0, T, H1/2] hidden half, tokens stationary in both projections,
-    returning this PNC's row-major [T, H/2] output half in SBUF; ``swiglu_limit`` > 0 clamps gate <= limit and
-    |up| <= limit before SiLU(gate) * up."""
-    return moe_tkg(
-        hidden_input=hidden_sb,
-        expert_gate_up_weights=gate_up,
-        expert_down_weights=down,
-        expert_affinities=affinities,
-        expert_index=expert_index,
-        is_all_expert=True,
-        rank_id=rank_id,
-        expert_gate_up_weights_scale=gate_up_scale,
-        expert_down_weights_scale=down_scale,
-        mask_unselected_experts=False,
-        expert_affinities_scaling_mode=ExpertAffinityScaleMode.POST_SCALE,
-        activation_fn=ActFnType.SiLU,
-        output_dtype=nl.bfloat16,
-        output_in_sbuf=True,
-        all_to_all_v_strategy=MoEAllToAllVStrategy.DISABLED,
-        dtype_mode=DtypeMode.NON_OCP,
-        use_tkg_down_proj_column_tiling=True,
-        dge_weight_loads=False,
-        gate_clamp_upper_limit=swiglu_limit if swiglu_limit > 0 else None,
-        up_clamp_upper_limit=swiglu_limit if swiglu_limit > 0 else None,
-        up_clamp_lower_limit=-swiglu_limit if swiglu_limit > 0 else None,
-    )
+                      swiglu_limit: float, on_expert=None, gate_up_rings: int = 1):
+    """The local experts, row-FP8, on this PNC's [H0, T, H1/2] hidden half, tokens stationary in both projections,
+    returning this PNC's row-major [T, H/2] output half in SBUF (expert_mlp.py); ``swiglu_limit`` > 0 clamps
+    gate <= limit and |up| <= limit before SiLU(gate) * up."""
+    return expert_rows_lnc2(hidden_sb, gate_up, gate_up_scale, down, down_scale, affinities, expert_index, rank_id,
+                            swiglu_limit, on_expert=on_expert, gate_up_rings=gate_up_rings)
 
 
 def _tp_group_row_mask_lnc2(rank_id: nl.NkiTensor, tp_size: int, t_shard: int, rows: int) -> nl.NkiTensor:
@@ -669,9 +622,11 @@ def dsv41_moe_decode_layer_impl(
     # routed experts, then the shared expert's TP slice masked to its group's rows, summed in SBUF
     if _SKIP_ON and skip_experts and debug_part == "":
         _SKIP["regs"] = _expert_used_regs(affinities_ep, rank_id, E_L, T_ep)
-    routed_sb = _with_expert_hook(lambda: _with_weight_queues(lambda: _row_moe_tkg_lnc2(
+    # (gate and up weight tiles in separate rings, DSV41_PERF_GU_SPLIT x the full ring: up loads need not wait gate)
+    routed_sb = _with_weight_queues(lambda: _row_moe_tkg_lnc2(
         hidden_sb, routed_gate_up_weights, routed_gate_up_weights_scale, routed_down_weights,
-        routed_down_weights_scale, affinities_ep, expert_index_shared, rank_id, swiglu_limit)), expert_hook)
+        routed_down_weights_scale, affinities_ep, expert_index_shared, rank_id, swiglu_limit,
+        on_expert=_on_expert(expert_hook), gate_up_rings=int(_os.environ.get("DSV41_PERF_GU_SPLIT", "1"))))
     _SKIP["regs"], _SKIP["cur"] = None, None
     if _os.environ.get("DSV41_PERF_SKIP_SHARED", "0") == "1":  # TIMING ONLY (C4 bound): no shared expert - wrong output
         shared_sb = None

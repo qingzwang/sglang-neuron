@@ -1,11 +1,9 @@
 """nk.py: every piece of the NKI kernel library the decode GK uses, bound in one place.
 
 The GK modules import these names from here and from nowhere else, so this file is the list of what the decode needs
-from a kernel library and from where. Two trees are named today:
-  nkilib   the public NKI kernel library (github.com/aws-neuron/nki-library) at the pinned commit
-           (tools/dsv41/third_party/fetch_nkilib.sh; NKILIB_SRC on PYTHONPATH)
-  hy4gk    the Hy4 giga-kernel package (not public); its uses are being moved to the public library and to code of
-           this package, one group at a time
+from a kernel library and from where. One tree is named:
+  nkilib   the public NKI kernel library (github.com/aws-neuron/nki-library) at the pinned commit, with the GK's
+           patch to one of its files (tools/dsv41/third_party/fetch_nkilib.sh; NKILIB_SRC on PYTHONPATH)
 """
 # ---- trace-unique buffer names (one counter a kernel trace: every user below must take the same one)
 from nkilib.models.glm53_trn2.giga_kernel.core.utils import trace_names as _trace_names
@@ -34,10 +32,35 @@ from nkilib.models.glm53_trn2.giga_kernel.experimental.glm53.residual_stream imp
 from dsv41gk.lanes import load_rows as load_residual  # noqa: E402,F401
 from dsv41gk.lanes import publish_lane_half as _publish_lane_half  # noqa: E402,F401
 from dsv41gk.lanes import publish_rows as _publish_rows  # noqa: E402,F401
-# ---- routed-expert MoE and its router
-from hy4gk.nkilib.core.moe import moe_tkg  # noqa: F401
-from hy4gk.nkilib.core.moe.moe_tkg import all_expert_impl, mlp_tkg_down_projection, mlp_tkg_gate_up_projection, w8a8_quant  # noqa: F401
-from hy4gk.nkilib.core.utils.common_types import ActFnType, DtypeMode, ExpertAffinityScaleMode, MoEAllToAllVStrategy  # noqa: F401
+# ---- expert MLPs: the public library's token-generation MoE building blocks (the tree with the row-quant
+# column-tiled projections), with the GK's patch to the gate/up projection (weight prefetch, W8A8 activations, staged
+# post-processing: tools/dsv41/third_party/nkilib_dsv41.patch, applied to the checkout by fetch_nkilib.sh). The
+# all-expert driver is the GK's own (expert_mlp.py), and so is the activation quantizer (w8a8_quant.py), installed
+# into the projection's hook here.
+from nkilib.experimental.kimi_k3.situ_moe_kernel.core.moe.moe_tkg import mlp_tkg_down_projection, mlp_tkg_gate_up_projection  # noqa: F401
+from nkilib.experimental.kimi_k3.situ_moe_kernel.core.moe.moe_tkg.all_expert_impl import _select_expert_params as select_expert_params  # noqa: F401
+from nkilib.experimental.kimi_k3.situ_moe_kernel.core.moe.moe_tkg.mlp_parameters import MLPExpertParameters, MLPParameters  # noqa: F401
+from nkilib.experimental.kimi_k3.situ_moe_kernel.core.moe.moe_tkg.mlp_tkg_constants import MLPTKGConstants  # noqa: F401
+from nkilib.experimental.kimi_k3.situ_moe_kernel.core.moe.moe_tkg.mlp_tkg_down_projection import process_down_projection  # noqa: F401
+from nkilib.experimental.kimi_k3.situ_moe_kernel.core.moe.moe_tkg.mlp_tkg_gate_up_projection import process_gate_up_projection  # noqa: F401
+from nkilib.experimental.kimi_k3.situ_moe_kernel.core.moe.moe_tkg.moe_tkg_affinity_masking import mask_expert_affinities  # noqa: F401
+from nkilib.experimental.kimi_k3.situ_moe_kernel.core.utils.allocator import SbufManager  # noqa: F401
+from nkilib.experimental.kimi_k3.situ_moe_kernel.core.utils.common_types import (  # noqa: F401
+    ActFnType,
+    DtypeMode,
+    ExpertAffinityScaleMode,
+    NormType,
+    QuantizationType,
+)
+from nkilib.experimental.kimi_k3.situ_moe_kernel.core.utils.logging import get_logger  # noqa: F401
+
+if not hasattr(mlp_tkg_gate_up_projection, "prefetch_gate_up_tiles"):
+    raise ImportError(
+        "the nki-library checkout on PYTHONPATH does not carry the DSv4.1 gate/up projection patch: "
+        "run tools/dsv41/third_party/fetch_nkilib.sh and point NKILIB_SRC at the directory it prints")
+from dsv41gk import w8a8_quant  # noqa: E402,F401
+
+mlp_tkg_gate_up_projection._w8a8 = w8a8_quant
 from nkilib.experimental.deepseek_v32.deepseek_v3_router import DeepseekV3RouterShape  # noqa: F401
 import importlib as _importlib
 
@@ -76,20 +99,3 @@ def hc_streams():
     from dsv41gk import lanes
 
     return lanes
-
-
-# ---- transition (until the MoE is on the public library too): the hy4gk modules still in use number their buffer
-# names with their own counter cell; forward that cell to the public library's counter, so a kernel trace has one
-# sequence of names and reset_trace_names restarts it for every user.
-import hy4gk.nkilib.models.glm53.core.utils.trace_names as _hy4_trace_names  # noqa: E402
-
-
-class _SharedCounter:
-    def __getitem__(self, i):
-        return getattr(_trace_names._STATE, "count", 0)
-
-    def __setitem__(self, i, value):
-        _trace_names._STATE.count = value
-
-
-_hy4_trace_names._COUNTER = _SharedCounter()
