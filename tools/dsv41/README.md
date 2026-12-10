@@ -44,7 +44,9 @@ reference activations and compile caches are built on each node.
   `deepseek-recipe` installed into `<role root>/env/recipe_pkg` (`pip install --no-deps --target ... deepseek-recipe`).
 - Kernel libraries the engines import and this repository does not carry:
   - decode: the `hy4gk` package (its vendored `nkilib`: MoE, MTP tail, mHC / residual helpers) as `HY4GK_SRC`, and
-    the patched kaena tree (`nkilib.models.glm53_trn2...indexer_topk_*`) as `KAENA`;
+    the public NKI kernel library (github.com/aws-neuron/nki-library, Apache-2.0) at the pinned commit, fetched by
+    `third_party/fetch_nkilib.sh <dir>` and named by `NKILIB_SRC` (`<dir>/src/nkilib_src`; for
+    `nkilib.models.glm53_trn2...indexer_topk_merge`). It is installed, not copied into this repository;
   - prefill: `hy4pf` (`hy4pf.glm_kernels.tp_pieces_gather`) as `HY4PF_SRC`; `nkilib` from the venv.
 - Node-local data, each named by a variable of `pd.env` (the engines have no built-in paths: every location is read
   from the environment through each package's `paths.py`, and an unset variable raises an error that names it):
@@ -301,7 +303,8 @@ bitwise to cp_split10 on the 16 gate prompts):
   counts out-of-range gathered positions every call), not root-caused.
 - KL against the exact CPU reference on some single prompts is higher than with the cp_split9 kernels while every
   kernel is closer to fp64 than the path it replaced; accuracy is gated on the PD evals.
-- `hy4gk`, the patched kaena tree and `hy4pf` are external to this repository (Prerequisites).
+- `hy4gk` and `hy4pf` are external to this repository and not public (Prerequisites); the port onto the public
+  nki-library is in progress on this branch.
 - A new checkout path or any kernel source change recompiles every program on the first start.
 - Proving on a node that the prefill programs were compiled without module reuse: use the preserved neuronx-cc
   command lines (`--layer-unroll-factor=0`) or the size of the large layer-program NEFFs (an unrolled single-module

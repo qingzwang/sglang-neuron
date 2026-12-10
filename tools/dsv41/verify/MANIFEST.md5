@@ -3,7 +3,7 @@ aa856aa5558ee30a2d97b98316564215  sglang_neuron/env_registry.py
 9735368c019a8b71d7633f5232da5a19  sglang_neuron/general_plugin.py
 6160b89a1a4380033a127103d35ef89a  sglang_neuron/mem_cache/host_pool.py
 4485e8b7fffd8db40889cf05bea88f55  sglang_neuron/models/catalog.py
-eea1b69ecbcec2e4b2cc65d6d90b6a26  sglang_neuron/models/dsv41/README.md
+debf9b0f4775be42fc71fb1725fef1eb  sglang_neuron/models/dsv41/README.md
 1d42e4278124f1dd614c9767ad710c0b  sglang_neuron/models/dsv41/dsv41cp/__init__.py
 81a34c336b6207a3d9486c489bb66c90  sglang_neuron/models/dsv41/dsv41cp/_gk/__init__.py
 f95d86366535e4e4c2a8c887fad5d03b  sglang_neuron/models/dsv41/dsv41cp/_gk/engram_dev.py
@@ -115,7 +115,7 @@ e068610024385c3daed9879fd3f82787  sglang_neuron/models/dsv41/dsv41serve/worker.p
 b8fc009eb6b1c15d4b0d9d9fc38f5189  sglang_neuron/sglang_patches/kernel_kv_handoff.py
 cc7d2dfa07b1f229416ae737ea876dad  sglang_neuron/sglang_patches/upstream_pins.json
 2b565cd30f689f11de7ab4c7ce7ff41d  tools/dsv41/OPTIMIZATION_LOG.md
-67d0321d2dae459456a391c3b50ddcfc  tools/dsv41/README.md
+8f895ea95c648bc327bb42900af50c5a  tools/dsv41/README.md
 d2f20521c42c7d3ca7bceeb74e7cd6b3  tools/dsv41/agentx/agx_ix.py
 23f4a29e4eb4d328852ff95324fee95a  tools/dsv41/agentx/agx_run.sh
 435fda4d1c0dc9b1ea32ce322a5b309a  tools/dsv41/agentx/agx_summary.py
@@ -135,8 +135,8 @@ a6562343de79419b8fba11ac4716d33e  tools/dsv41/pd/build_token_map.sh
 de78a9cd884083f39b643e41bfee6bf8  tools/dsv41/pd/hang_capture.sh
 2bc60580b726ee27c37aca742e0eeac4  tools/dsv41/pd/hbm_snap.sh
 a5f1be029d06e1fc60a3a4d8c2e187e2  tools/dsv41/pd/load_env.sh
-772f2f7f663774346b0bde57c7828fa0  tools/dsv41/pd/node_env.sh
-549cfff42105bac70842839a2d50890d  tools/dsv41/pd/pd.env.example
+79a655369ffdef294ccad1eb736c994f  tools/dsv41/pd/node_env.sh
+371a4811cc543d3ef7d701b21a47c24a  tools/dsv41/pd/pd.env.example
 52f9da26d20d68fe624f20a82e400cbd  tools/dsv41/pd/pd_hang_capture.sh
 94f7fdb0eab411f9fd871be2f7428846  tools/dsv41/pd/pd_remote.sh
 58334bd7f4eb83620fa4fd416228b621  tools/dsv41/pd/pd_stall_watch.sh
@@ -170,8 +170,9 @@ d33d4a541cdef371fd15858471f4eeb1  tools/dsv41/tests_cp/dev_full.py
 e0322f2eeac465aaa8bf6549b6169cb1  tools/dsv41/tests_cp/replay_calls.py
 a42fe615c3b1a1da2701de3efd254cbb  tools/dsv41/tests_cp/run_devbox.sh
 8e1f2ebbecb2839dbd5f85f143aec120  tools/dsv41/tests_cp/stress_cold.py
-923facce1a42c9360e32525a6edfc5f0  tools/dsv41/verify/PD_RETEST.md
-b24bcadc1697e458bf867664985937f7  tools/dsv41/verify/host_check.py
+24eea7accdc4d9280388e5b48feec672  tools/dsv41/third_party/fetch_nkilib.sh
+d6697d40784e31106316fd5e5f1f04f1  tools/dsv41/verify/PD_RETEST.md
+93af1c939f61ab7070851ecd26aaf567  tools/dsv41/verify/host_check.py
 878943a6d31cc1e0017cf220e6211a43  tools/dsv41/verify/install_clean.sh
 311cf88e2852cd01ff122fd333e6f9bf  tools/dsv41/verify/make_bundle.sh
 00cc9b17ba3c32c4b558481ede5d456a  tools/dsv41/verify/make_manifest.sh

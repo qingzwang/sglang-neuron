@@ -18,5 +18,5 @@ switch table, tests and expected numbers are in `tools/dsv41/README.md`, the his
 Each package has a `paths.py`: every node location (checkpoint, stores, the checkpoint's `inference/` code) comes from
 the environment (`MODEL_DIR`, `DSV41_STORE`, `DSV41_HF_INFERENCE`, `DSV41_REF`; `tools/dsv41/pd/pd.env`), none is built in.
 
-External to this repository: `hy4gk` (its `nkilib`) and the patched kaena tree for the decode, `hy4pf` for the
+External to this repository: `hy4gk` (its `nkilib`) and the public nki-library at a pinned commit for the decode, `hy4pf` for the
 prefill, the checkpoint's `inference/` reference code (`tools/dsv41/README.md`, Prerequisites).

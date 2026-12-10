@@ -1,6 +1,6 @@
 """host_check.py [--no-import]: the checks of a DSv4.1 checkout that need no NeuronCore (CPU only, a few minutes).
 
-    source tools/dsv41/pd/node_env.sh prefill || exit 1   # or decode: the role's PYTHONPATH (venv, SGLang, hy4pf / hy4gk + kaena)
+    source tools/dsv41/pd/node_env.sh prefill || exit 1   # or decode: the role's PYTHONPATH (venv, SGLang, hy4pf / hy4gk + the public nki-library)
     python tools/dsv41/verify/host_check.py
 
 1. every *.py under sglang_neuron/models/dsv41 and tools/dsv41 compiles;
