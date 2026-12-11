@@ -516,6 +516,29 @@ all four layers of each the MoE dispatch all-gather has none of the block list's
 window (the stall pattern of "SDK 2.34: collectives stall and the ordering fix"), with 2.28 and with 2.29. Not yet
 run on a 2.34 device: the PD pair decides whether `0` stays the default.
 
+## Workarounds removed
+
+Branch `dsv41-trn2-pd-clean`. Each item below was a setting the releases carried as a precaution or a workaround;
+each is now off by default behind a switch that restores it. What stays on purpose: `DSV41PF_NO_MODULE_REUSE`, the
+runtime execution timeout with the hang watch and restart loop, the decode's gather detector, the ordering edge and
+the fp32 sort ("SDK 2.34: the three changes").
+
+| item | switch (old behaviour) | default before -> now |
+|---|---|---|
+| per-layer decoder-tail programs | `DSV41CP_TAIL_SPLIT=1` | `1` -> `0` ("Fewer prefill programs a call") |
+| RDH handshake overrides (prefill) | `DSV41PF_RDH_HANDSHAKE=1` | on -> off |
+WORKAROUND_ROWS
+
+**RDH handshake overrides.** The prefill set `NEURON_RT_DBG_ENFORCE_RDH_LOCAL_HANDSHAKE=1` and
+`NEURON_RT_DBG_ENFORCE_RDH_GLOBAL_HANDSHAKE=1` (one-node harness: `dsv41pf/dist.py`; serving: `pd/serve_pd.sh`;
+`tests_cp/run_devbox.sh`). They came with the launch scripts of an earlier model on this platform; no DeepSeek-V4.1
+defect was ever tied to them. Read from the runtime binaries (2.35 and 2.36 alike) they only add synchronisation:
+one more peer handshake per RDH step and never skipping the global handshake of a collective. With both at the
+runtime's default, on SDK 2.34: 16 gate prompts GATE2 identical, boundary suite 24/24, decode core test 16/16
+(12-10). The decode never set them. `DSV41PF_RDH_HANDSHAKE=1` restores them (as an argument of `run_devbox.sh`, or
+in the environment of `serve_pd.sh`).
+
+WORKAROUND_PARAS
 ## Known issues
 
 - The encoder device stall of cp_split10 (3 in ~1,872 chunk calls on one machine, none on the PD pair) is avoided by

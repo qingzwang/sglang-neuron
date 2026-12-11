@@ -22,7 +22,7 @@ export BS_TREE=$DSV41_REPO/sglang_neuron/models/dsv41
 export DSV41PF_CACHE=$P/cache TORCH_NEURONX_NEFF_CACHE_DIR=$P/cache/neff TORCH_NEURONX_HLO_CACHE_DIR=$P/cache/hlo \
   NKI_COMPILE_CACHE_URL=$P/cache/nki TORCH_NEURONX_NEFF_LOCAL_CACHE_DIR=$P/cache/neff_local NKI_ENABLE_TRACE_CACHE=0 TMPDIR=$P/tmp
 export NEURON_RT_IO_RING_CACHE_SIZE=4 NEURON_RT_EXPERIMENTAL_CC_CONTROL_FLOW_ENABLE=1 DSV41PF_TRACE=1
-export NEURON_RT_DBG_ENFORCE_RDH_LOCAL_HANDSHAKE=1 NEURON_RT_DBG_ENFORCE_RDH_GLOBAL_HANDSHAKE=1
+# (DSV41PF_RDH_HANDSHAKE=1 as an argument: the two RDH handshake overrides, set by dsv41pf.dist.rank_env)
 # every run gets the runtime exec timeout, so a device stall yields the runtime's report (program / op / ranks)
 export NEURON_RT_EXEC_TIMEOUT=120 MASTER_ADDR=127.0.0.1
 if [ "${PF_MALLOC:-1}" = 1 ]; then export MALLOC_MMAP_THRESHOLD_=1048576 MALLOC_TRIM_THRESHOLD_=67108864; fi

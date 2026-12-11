@@ -125,6 +125,9 @@ ORDER_FIX = {"dsv41cp/tail.py", "dsv41pf/layer.py"}
 # branch: 4-layer tail programs; README "Fewer prefill programs a call")
 # SORT_FP32: rerank_fp32 (dsv41pf/kernels/__init__.py, already PORTED) sorts fp32 copies of its int32 positions (README
 # "SDK 2.34"); same values, see there.
+# CLEANUP: files of the workaround removals of branch dsv41-trn2-pd-clean (each behind a switch that restores the
+# release behaviour; README "Workarounds removed"). Listed, not compared.
+CLEANUP = {"dsv41pf/dist.py"}
 PORTED = {"dsv41gk/dspark.py", "dsv41gk/dsv41_gk.py", "dsv41gk/engram.py", "dsv41gk/engram_kernel.py",
           "dsv41gk/head_sample.py", "dsv41gk/indexer.py", "dsv41gk/moe.py", "dsv41gk/rows_device.py",
           "dsv41gk/step_kernel.py", "dsv41pf/kernels/__init__.py", "dsv41pf/kernels/coll_kernels.py", "dsv41pf/ops.py"}
@@ -215,6 +218,10 @@ def check(prefill_tree: str, gk_dir: str, serve_dir: str) -> int:
             print("ORDER_FIX " + k)
             fixed += 1
             continue
+        if k in CLEANUP:
+            print("CLEANUP " + k)
+            fixed += 1
+            continue
         try:
             want, n = flipped(open(rel[k]).read(), k)
         except ValueError as e:
@@ -230,7 +237,7 @@ def check(prefill_tree: str, gk_dir: str, serve_dir: str) -> int:
     print(f"files whose code equals the release source with the listed differences: {same}; allowed differences: "
           f"{sum(counts)} = {counts[0]} default reads (TABLE) + {counts[1]} EXTRA + {counts[2]} path sites and helper "
           f"imports (PATH_EDITS); files changed by the port onto the public nki-library (PORTED, not compared): "
-          f"{ported}; files of the block-list ordering edge (ORDER_FIX, not compared): {fixed}; problems: {bad}")
+          f"{ported}; files of the ordering edge and the workaround removals (ORDER_FIX, CLEANUP; not compared): {fixed}; problems: {bad}")
     print("RELEASE_DEFAULTS_CHECK " + ("PASS" if not bad else "FAIL"))
     return 1 if bad else 0
 

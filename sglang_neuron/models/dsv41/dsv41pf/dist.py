@@ -23,8 +23,12 @@ def rank_env(rank: int, cache: str) -> None:
     os.environ.setdefault("NEURON_RT_EXPERIMENTAL_CC_CONTROL_FLOW_ENABLE", "1")
     os.environ["SGLANG_NEURON_CPU_MODE"] = "0"
     os.environ["UNSAFE_FP8FNCAST"] = "1"
-    os.environ.setdefault("NEURON_RT_DBG_ENFORCE_RDH_LOCAL_HANDSHAKE", "1")
-    os.environ.setdefault("NEURON_RT_DBG_ENFORCE_RDH_GLOBAL_HANDSHAKE", "1")
+    if os.environ.get("DSV41PF_RDH_HANDSHAKE", "0") == "1":
+        # the runtime's two debug overrides that force a handshake around every collective's receive buffers (the
+        # setting the engines ran with up to this branch, taken over from an earlier model's launch scripts); off =
+        # the runtime's own default. tools/dsv41/README.md, "Workarounds removed"
+        os.environ.setdefault("NEURON_RT_DBG_ENFORCE_RDH_LOCAL_HANDSHAKE", "1")
+        os.environ.setdefault("NEURON_RT_DBG_ENFORCE_RDH_GLOBAL_HANDSHAKE", "1")
     os.environ.setdefault("NKI_ENABLE_TRACE_CACHE", "0")
     for name, sub in (("TORCH_NEURONX_NEFF_CACHE_DIR", "neff"), ("TORCH_NEURONX_HLO_CACHE_DIR", "hlo"),
                       ("NKI_COMPILE_CACHE_URL", "nki"), ("TORCH_NEURONX_NEFF_LOCAL_CACHE_DIR", "neff_local")):
@@ -45,7 +49,8 @@ class Dist:
         """external=True: inside a host process that already set up the stack, the Neuron device and the 64-rank
         torch.distributed world (an SGLang rank): only the compile caches are configured (setdefault, before the
         first compile) and the TP / CP / world groups are built (collective: every rank, same order). The NRT env
-        (NEURON_RT_DBG_ENFORCE_RDH_*_HANDSHAKE=1, NEURON_RT_EXEC_TIMEOUT, ...) must then be in the launch env."""
+        (NEURON_RT_EXEC_TIMEOUT, ...; with DSV41PF_RDH_HANDSHAKE=1 the two RDH handshake overrides) must then be in the
+        launch env (tools/dsv41/pd/serve_pd.sh sets them)."""
         cache = cache or _paths.env_path("DSV41PF_CACHE")
         if external:
             import torch

@@ -68,8 +68,12 @@ if [ "$ROLE" = prefill ]; then
   export TORCH_NEURONX_NEFF_CACHE_DIR=$C/neff TORCH_NEURONX_HLO_CACHE_DIR=$C/hlo NKI_COMPILE_CACHE_URL=${PF_NKI_URL:-$C/nki} \
     TORCH_NEURONX_NEFF_LOCAL_CACHE_DIR=$C/neff_local DSV41PF_CACHE=$C
   export NKI_ENABLE_TRACE_CACHE=0 UNSAFE_FP8FNCAST=1 NEURON_RT_EXEC_TIMEOUT=${NEURON_RT_EXEC_TIMEOUT:-120} \
-    NEURON_RT_EXPERIMENTAL_CC_CONTROL_FLOW_ENABLE=1 NEURON_RT_DBG_ENFORCE_RDH_LOCAL_HANDSHAKE=1 \
-    NEURON_RT_DBG_ENFORCE_RDH_GLOBAL_HANDSHAKE=1
+    NEURON_RT_EXPERIMENTAL_CC_CONTROL_FLOW_ENABLE=1
+  # DSV41PF_RDH_HANDSHAKE=1: the runtime's two RDH handshake debug overrides, as up to this branch (default: the
+  # runtime's own setting; README "Workarounds removed")
+  if [ "${DSV41PF_RDH_HANDSHAKE:-0}" = 1 ]; then
+    export NEURON_RT_DBG_ENFORCE_RDH_LOCAL_HANDSHAKE=1 NEURON_RT_DBG_ENFORCE_RDH_GLOBAL_HANDSHAKE=1
+  fi
   unset NEURON_CC_FLAGS
   # the engine's launch trace (last 64 programs a rank in /dev/shm/dsv41pf_trace_rNN.txt; the restart loop keeps a
   # copy) and its warm-up lengths; DSV41PF_SYNC_PROGRAMS=1 (debug) syncs after every engine program
