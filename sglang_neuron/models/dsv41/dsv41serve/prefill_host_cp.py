@@ -140,14 +140,16 @@ class PrefillHostCP:
         return a
 
     def _next_hint(self, batch, i, c, page):
-        """The call most likely to run after batch call i (request c): the next request of this forward, else c's next
+        """The call most likely to run after batch call i (request c): the next request of this forward (in call order), else c's next
         chunk, else the head of SGLang's waiting queue -> eng.prefetch_hint (the engine prepares its embed rows / Engram
         lookups in the current call's gap; a missed or stale hint is recomputed at the call, bitwise the same)."""
         if not self._hint:
             return
         CH = int(os.environ.get("DSV41CP_RECOMPUTE_CHUNK", "16384"))
         nxt = None
-        for j in range(i + 1, len(batch.reqs)):
+        order = getattr(self, "_order", None) or list(range(len(batch.reqs)))
+        after = order[order.index(i) + 1:] if i in order else range(i + 1, len(batch.reqs))
+        for j in after:
             r = batch.reqs[j]
             if not r.finished():
                 pre = int(r.prefix_len); end = int(getattr(r, "extend_end", 0) or len(r.fill_ids))
@@ -250,7 +252,10 @@ class PrefillHostCP:
             self.inflight.discard(key)
         pairs, partner_of = self._plan_pairs(batch, host_load_failed, unserved_reasons)
         done = set()  # batch indices already served as a pair's partner
-        for i, req in enumerate(batch.reqs):
+        order = self._call_order(batch)
+        self._order = order
+        for i in order:
+            req = batch.reqs[i]
             if req.finished() or i in done:
                 continue
             rid = str(req.rid)
@@ -343,6 +348,24 @@ class PrefillHostCP:
             tok = int(_bcast_ints([tok], self.group)[0])
             first[i] = self._final_done(c, out, tok, dt, t0, finish_failed)
         return first
+
+    @staticmethod
+    def _call_order(batch) -> list:
+        """The order of this forward's engine calls: the requests whose call is their final one (cached finals, a
+        pair's head) first, then the chunk continuations, each group in SGLang's batch order. SGLang puts a chunked
+        request's continuation at the head of the batch (scheduler add_chunked_req), so a short final otherwise waits
+        for a whole 16K chunk call. Only the order of the forward's calls changes: the same calls with the same
+        arguments, and every rank derives the order from the same batch, so the ranks' calls stay in lockstep. Each
+        call reads and writes only its own request's pages and engine state, so no output can change. The waiting
+        queue's aging is untouched. DSV41_PF_FINALS_FIRST=0: the batch order (as up to this switch)."""
+        n = len(batch.reqs)
+        if os.environ.get("DSV41_PF_FINALS_FIRST", "1") == "0":
+            return list(range(n))
+        fin, rest = [], []
+        for i, r in enumerate(batch.reqs):
+            end = int(getattr(r, "extend_end", 0) or len(r.fill_ids))
+            (fin if end >= len(r.origin_input_ids) else rest).append(i)
+        return fin + rest
 
     # -- batched finals (design: plain pairing inside the forward SGLang formed; no queue, no waiting) --------
     def _plan_pairs(self, batch, host_load_failed, unserved_reasons):
