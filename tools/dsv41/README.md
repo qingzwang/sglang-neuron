@@ -376,6 +376,63 @@ Prefill on one node of the pair, SDK 2.34, with all three changes (the 12-10 con
 cached finals 2K / 105K / 1M 0.278 / 0.295 / 0.506 s; 105K cold 3.658 s; `cp_e2grp16384` 158.0 ms (`cp_e2g1416384`
 162.6 ms); GATE2 on the 16 gate prompts identical to the SDK 2.34 run without the changes; boundary suite 24/24.
 
+### PD pair on SDK 2.34: the cleanup branch (2026-12-11)
+
+Configuration: clean install of rev `fa77af0` (branch `dsv41-trn2-pd-clean`) on both nodes, 188 manifest files,
+package hashes dsv41cp `9f683e0e`, dsv41pf `121597c9`, dsv41gk `0e633896`, dsv41serve `748a606c`; SDK 2.34 as in the
+section above; no switch set. Effective environment of a prefill rank (read from a rank process of pair `c2r1`): no
+RDH handshake overrides, the execution barrier on, vector-DGE notifications not skipped, the 40 MiB intra-RDH buffer,
+8 in-flight executions, i.e. the runtime's defaults; no fence line in the prefill log; 14 launches a cached final.
+Summary lines: `verify/results/sdk234_clean/`.
+
+One node (the prefill node, before the pair): GATE2 on the 16 gate prompts identical to the earlier SDK 2.34 runs;
+boundary suite 24/24; cached finals 2K / 105K / 1M 0.270 / 0.290 / 0.503 s (the pushed branch on this node: 0.278 /
+0.295 / 0.506); 105K cold 3.648 s (3.658); no block-list DMA inside any dispatch all-gather window in the 31 compiled
+programs checked; no hang line.
+
+Pair `c2r1`: warm-up clean; 16 probe prompts text-identical 16/16 to the earlier SDK 2.34 pairs.
+
+Accuracy (pairs `c2r1`, and `c2e2` for the last three AIME x8 runs; `results/sdk234_clean/evals_c2r1_c2e2.txt`):
+
+| | cleanup branch (fa77af0) | pushed branch (a057628, above) |
+|---|---|---|
+| GSM8K | 97.04 | 96.82 |
+| MMLU-Pro | 85.60 | 85.70 |
+| AIME 2025 greedy | 66.67 | 66.67 |
+| AIME x8 at T 0.9 | 71.67 / 69.17 / 71.67 / 71.67 / 74.58 / 69.17, pooled 71.32 (six runs, 1,440 samples) | 77.50 / 74.58 / 71.25, pooled 74.44 (720) |
+
+AIME x8 is about 2 points below the earlier SDK 2.34 builds. Problem-bootstrap differences with 95 % intervals:
+-3.12 [-6.04, -0.49] against a057628, -2.01 [-5.42, +1.25] and -1.32 [-4.65, +1.60] against the two builds before
+it, -2.15 [-4.35, -0.21] against all nine earlier SDK 2.34 runs pooled: two of the three single-build intervals
+include 0, the pooled one does not. No problem that passes in at least half of a057628's samples fails in every run
+of this branch. A mechanism was looked for and not found: on one node the prefill hand-off of this branch with
+`DSV41CP_TAIL_SPLIT=1` and with `0` is bitwise identical in 20 cases (the 16 gate prompts, a 105K and a 1M cached
+final, two multi-turn read-backs; 35 tensors each, including the rank-0 rows of all 28 stores), and the other
+removals change no computed value. It is read as sampling variation of a 30-problem set; GSM8K, MMLU-Pro and greedy
+AIME do not move.
+
+AgentX, concurrency 16, 1 h each, golden acceptance length 3.51 (InferenceX aggregated results):
+
+| | `c2agx3` | `c2agx4` | pushed branch: `a57agx` / `p234agx3` (above) |
+|---|---|---|---|
+| requests profiled / total, errors | 1,670 / 1,847, 0 | 1,709 / 1,886, 0 | 1,717 / 1,894 and 1,712 / 1,889, 0 |
+| TTFT mean / p50 / p90 / p95 | 1.202 / 1.068 / 2.052 / 2.791 s | 1.242 / 1.123 / 2.183 / 2.651 s | 1.132 / 0.892 / 2.070 / 2.531 and 1.210 / 1.036 / 2.129 / 2.726 s |
+| full-response interactivity p50 / p90 | 56.51 / 49.63 tok/s/user | 56.39 / 49.44 | 56.22 / 49.12 and 56.26 / 48.76 |
+| TPOT p50 / p90 | 17.7 / 20.1 ms | 17.7 / 20.2 ms | 17.8 / 20.4 and 17.8 / 20.5 ms |
+| end-to-end latency p50 / p90 | 6.78 / 41.90 s | 6.88 / 41.19 s | 6.78 / 41.09 and 6.82 / 40.84 s |
+| output throughput | 456.6 tok/s | 459.0 tok/s | 459.8 and 460.7 tok/s |
+| per accelerator, total / output | 1854 / 14.27 tok/s | 1881 / 14.35 tok/s | 1890 / 14.37 and 1893 / 14.40 tok/s |
+| prefill final call p50 / p90 | 0.280 / 0.459 s | 0.280 / 0.461 s | 0.281 / 0.470 s in both hours |
+| KV hand-off p50 / p90 | 33.0 / 386.0 ms | 32.9 / 399.3 ms | not recorded for these hours |
+
+The four hours are within the run-to-run spread of this workload (TTFT p50 moves by ~0.15 s between runs of one
+configuration: the note above). The prefill final call is not slower (p90 about 10 ms lower).
+
+Stability: 0 stalls in 4,694 prefill engine calls of the two AgentX hours (2,334 + 2,360) and in the two eval
+cycles. Two AgentX starts before `c2agx3` did not produce a point, for reasons outside the branch: one start found
+the eval pair still exiting, and one pair was killed in warm-up by a stop command of the test driver that the remote
+command service delivered late.
+
 ### PD pair: the releases
 
 The previous release as measured on the pair, and what was expected of cp_split11 before the run above (it is
@@ -546,8 +603,9 @@ in the environment; 2026-12-11) against the pushed branch `dsv41-trn2-pd-public-
 | 2,500 back-to-back finals at 1M / 600K / 200K (`tests_cp/stress_tail.py`) | - | 2,500/2,500, no runtime report |
 
 The platform runtime item does not exist on one node (the harness always ran with the runtime's defaults); it is
-exercised only by the PD pair. Not yet run on SDK 2.34 as a whole: the PD pair validates this branch (16 probes,
-evals, two AgentX hours, the stall count).
+exercised only by the PD pair. The PD pair on SDK 2.34 ran this branch at `fa77af0` with every item at its new
+default: "PD pair on SDK 2.34: the cleanup branch" (one node GATE2 identical and boundary 24/24, probes 16/16,
+evals, two AgentX hours, 0 stalls in 4,694 AgentX engine calls and two eval cycles, warm-up clean).
 
 **RDH handshake overrides.** The prefill set `NEURON_RT_DBG_ENFORCE_RDH_LOCAL_HANDSHAKE=1` and
 `NEURON_RT_DBG_ENFORCE_RDH_GLOBAL_HANDSHAKE=1` (one-node harness: `dsv41pf/dist.py`; serving: `pd/serve_pd.sh`;
@@ -555,7 +613,8 @@ evals, two AgentX hours, the stall count).
 defect was ever tied to them. Read from the runtime binaries (2.35 and 2.36 alike) they only add synchronisation:
 one more peer handshake per RDH step and never skipping the global handshake of a collective. With both at the
 runtime's default, on SDK 2.34: 16 gate prompts GATE2 identical, boundary suite 24/24, decode core test 16/16
-(12-10). The decode never set them. `DSV41PF_RDH_HANDSHAKE=1` restores them (as an argument of `run_devbox.sh`, or
+(12-10); on the PD pair at `fa77af0` a rank's environment has neither variable and the pair ran its evals and two
+AgentX hours without a stall. The decode never set them. `DSV41PF_RDH_HANDSHAKE=1` restores them (as an argument of `run_devbox.sh`, or
 in the environment of `serve_pd.sh`).
 
 **Program-switch fence.** `DSV41CP_FENCE=enc` put the platform's program-switch fence (a device drain and a host
@@ -564,7 +623,9 @@ against the encoder stall of cp_split10. For these programs the fence's device w
 programs are already ordered on each rank), and both stall families met since were inside ONE program: the
 cp_split10 stall went away with `DSV41PF_NO_MODULE_REUSE`, the SDK 2.34 stalls with the ordering edge, each with
 the fence in place. With `DSV41CP_FENCE=0` on SDK 2.34, one node: 16 gate prompts GATE2 identical, boundary suite
-24/24 (12-10). `DSV41CP_FENCE=enc` restores it (`stock`: around every engine call).
+24/24 (12-10); at `fa77af0` on the PD pair: no fence line in the prefill log, 0 stalls, final call p50 / p90 0.280 /
+0.459-0.461 s against 0.281 / 0.470 s with the fence. `DSV41CP_FENCE=enc` restores it (`stock`: around every engine
+call).
 
 **Platform runtime deviations on the prefill ranks.** The platform starts every rank of a disaggregated role with
 `NEURON_RT_DISABLE_EXECUTION_BARRIER=1`, `NEURON_RT_DBG_VECTOR_DGE_SKIP_NOTIF=1`,
@@ -578,9 +639,10 @@ unchanged. `DSV41_PF_PLATFORM_RT=1` restores the platform's values. On the in-fl
 it itself (2.14.3.0 and 2.14.3.1: an execution above the limit waits in torch-neuronx's stream queue and is
 submitted at the next completion, the launch call returns at once), so the 14-26 back-to-back launches of a final
 neither block the host nor overflow a runtime queue with 8; all one-node final times in this file were measured
-with 8. One record to know: on 12-10 a pair with these defaults (and the fence off) stalled during warm-up on SDK
-2.34 - before the ordering edge existed, with the stall signature the edge removes; the PD run of this branch is the
-test.
+with 8. On 12-10 a pair with these defaults (and the fence off) stalled during warm-up on SDK 2.34 - before the
+ordering edge existed, with the stall signature the edge removes. With the edge, at `fa77af0`: warm-up clean on the
+four pairs that ran (`c2r1`, `c2agx3`, `c2agx4`, `c2e2`), the rank environment as intended (barrier on, notifications on, 40 MiB, 8), 0 stalls, the launch bursts
+of the finals unaffected (final call p50 0.280 s).
 
 **Kept, with the reason.**
 - `NEURON_RT_EXPERIMENTAL_CC_CONTROL_FLOW_ENABLE=1` (prefill: `dsv41pf/dist.py`, `pd/serve_pd.sh`,
@@ -588,13 +650,13 @@ test.
   live-piece context gathers); runtime 2.36 (SDK 2.34) no longer has the name and runs the feature by default
   (`NEURON_RT_DBG_CC_CONTROL_FLOW_ENABLE`, default on). It is set on both: required on one, ignored on the other, so
   one checkout serves both SDKs without looking at the runtime version.
-- Decode, not changed on this branch: the lane candidate gather in HBM with uint8-typed exchange buffers
+- Decode, deliberately not changed: the lane candidate gather in HBM with uint8-typed exchange buffers
   (`DSV41_IDX_GATHER_HBM=1`, `dsv41gk/indexer.py`) and its detector (`DSV41_IDX_GATHER_CHECK=1`). Both defects they
-  work around (the SBUF lane exchange delivering stale words; an int32 HBM all-gather that is not bit-exact) still
-  reproduce on SDK 2.33; whether they do on 2.34 is being tested. If they do not, the change would be an
-  SDK-dependent default (`DSV41_IDX_GATHER_HBM` unset = HBM on runtime 2.35, the direct SBUF exchange on 2.36, int32
-  buffers typed as int32), a new decode program and therefore a decode gate of its own; the detector stays either
-  way.
+  work around were examined on SDK 2.34 (12-11): the SBUF lane exchange that delivered stale words differs from the
+  HBM reference in 0 of 8 runs of the reproducer (SDK 2.33: 8 of 8), and an int32 HBM all-gather is exact. They still
+  reproduce on runtime 2.35, so the workaround is still needed there, and switching it off on 2.34 brought no
+  measurable gain (target program time unchanged at 16K and 1M in two A/B rounds; tokens identical). It stays on for
+  both SDKs; the detector stays in any case.
 
 ## Known issues
 

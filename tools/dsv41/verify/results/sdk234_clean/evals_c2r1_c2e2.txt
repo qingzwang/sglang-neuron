@@ -1,0 +1,10 @@
+# clean install of fa77af0 on SDK 2.34: one summary line per eval run (pair c2r1: gsm8k, mmlupro, aime greedy, AIME x8 a-c; pair c2e2: AIME x8 d-f)
+{"pair": "c2r1", "run": "gsm8k", "task": "gsm8k", "n": 1319, "accuracy": 0.9704, "no_answer": 0.0, "truncated": 0.0008, "mean_completion_tokens": 209.0}
+{"pair": "c2r1", "run": "mmlupro", "task": "mmlupro", "n": 1000, "accuracy": 0.856, "no_answer": 0.005, "truncated": 0.004, "mean_completion_tokens": 332.9}
+{"pair": "c2r1", "run": "aime", "task": "aime", "n": 30, "accuracy": 0.6667, "no_answer": 0.0, "truncated": 0.0, "mean_completion_tokens": 2422.6}
+{"pair": "c2r1", "run": "x8a", "task": "aime", "n": 240, "accuracy": 0.7167, "no_answer": 0.0, "truncated": 0.0, "mean_completion_tokens": 2632.2}
+{"pair": "c2r1", "run": "x8b", "task": "aime", "n": 240, "accuracy": 0.6917, "no_answer": 0.0, "truncated": 0.0, "mean_completion_tokens": 2673.6}
+{"pair": "c2r1", "run": "x8c", "task": "aime", "n": 240, "accuracy": 0.7167, "no_answer": 0.0, "truncated": 0.0, "mean_completion_tokens": 2571.8}
+{"pair": "c2e2", "run": "x8d", "task": "aime", "n": 240, "accuracy": 0.7167, "no_answer": 0.0, "truncated": 0.0, "mean_completion_tokens": 2557.3}
+{"pair": "c2e2", "run": "x8e", "task": "aime", "n": 240, "accuracy": 0.7458, "no_answer": 0.0, "truncated": 0.0, "mean_completion_tokens": 2541.9}
+{"pair": "c2e2", "run": "x8f", "task": "aime", "n": 240, "accuracy": 0.6917, "no_answer": 0.0, "truncated": 0.0, "mean_completion_tokens": 2628.0}

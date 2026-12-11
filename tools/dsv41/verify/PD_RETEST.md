@@ -19,6 +19,13 @@ p50 / p90 not above the pushed branch's (0.281 / 0.470 s). Each item has its own
 `DSV41CP_TAIL_SPLIT=1`, `DSV41PF_RDH_HANDSHAKE=1`, `DSV41CP_FENCE=enc`, `DSV41_PF_PLATFORM_RT=1` (start_node.sh K=V
 arguments).
 
+Expected numbers for this branch on SDK 2.34 (`fa77af0`; `tools/dsv41/README.md` "PD pair on SDK 2.34: the cleanup
+branch", summary files in `verify/results/sdk234_clean/`): one node GATE2 identical, boundary 24/24, cached finals
+0.270 / 0.290 / 0.503 s, 105K cold 3.648 s; probes 16/16 text-identical; GSM8K 97.04, MMLU-Pro 85.60, AIME greedy
+66.67, AIME x8 pooled 71.32 over six runs (single runs 69.2-74.6); AgentX c16: VALID, 0 errors, TTFT mean 1.20-1.24 s,
+p90 2.05-2.18 s, interactivity p50 / p90 56.4-56.5 / 49.4-49.6 tok/s/user, TPOT 17.7 / 20.1-20.2 ms, output 457-459
+tok/s, final call p50 / p90 0.280 / 0.46 s, KV hand-off p50 / p90 33 / 386-399 ms; 0 stalls.
+
 Names used below: `REPO` = this checkout on the driver; `T` = the install directory, the SAME path on both
 nodes: a new sibling of the existing deployment directory on the instance store, named `dsv41_clean` (a name starting
 with `dsv41` keeps it inside `pd_remote.sh`'s rm allowlist). The checkout becomes `$T/sglang-neuron`; the compile-cache
