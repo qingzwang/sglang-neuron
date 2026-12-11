@@ -20,6 +20,8 @@ def rank_env(rank: int, cache: str) -> None:
     os.environ.setdefault("NEURON_RT_ROOT_COMM_ID", "127.0.0.1:62183")
     os.environ.setdefault("NEURON_RT_EXEC_TIMEOUT", "600")
     os.environ.setdefault("NEURON_RT_IO_RING_CACHE_SIZE", "4")  # as Hy4's prefill (serve/launch_pd_prefill.sh)
+    # collectives inside runtime-count loops (the live-piece gathers): runtime 2.35 (SDK 2.33) needs this name set;
+    # runtime 2.36 (SDK 2.34) does not know it and has the feature on by default (NEURON_RT_DBG_CC_CONTROL_FLOW_ENABLE)
     os.environ.setdefault("NEURON_RT_EXPERIMENTAL_CC_CONTROL_FLOW_ENABLE", "1")
     os.environ["SGLANG_NEURON_CPU_MODE"] = "0"
     os.environ["UNSAFE_FP8FNCAST"] = "1"

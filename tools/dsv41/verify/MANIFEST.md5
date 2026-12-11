@@ -70,7 +70,7 @@ ba1e4106ce5cc37b21415b442a8f151c  sglang_neuron/models/dsv41/dsv41gk/store_dspar
 f51fa4b609903539905f6d1289e56fd0  sglang_neuron/models/dsv41/dsv41gk/store_moe.py
 1b13e5d97703b410345a0ca3e96ef55a  sglang_neuron/models/dsv41/dsv41gk/w8a8_quant.py
 d41d8cd98f00b204e9800998ecf8427e  sglang_neuron/models/dsv41/dsv41pf/__init__.py
-9cb492a9a663c678dc80c2306c61dbd9  sglang_neuron/models/dsv41/dsv41pf/dist.py
+a00a3d2238d8e74c2822e994c2824a32  sglang_neuron/models/dsv41/dsv41pf/dist.py
 aff31da6f0f1b019df94bdb297e991f3  sglang_neuron/models/dsv41/dsv41pf/engine.py
 c715f21295370cf29138c29f3c132bb2  sglang_neuron/models/dsv41/dsv41pf/host.py
 25444c0116ea02d12453e935ff320d33  sglang_neuron/models/dsv41/dsv41pf/kernels/__init__.py
@@ -118,7 +118,7 @@ e068610024385c3daed9879fd3f82787  sglang_neuron/models/dsv41/dsv41serve/worker.p
 b8fc009eb6b1c15d4b0d9d9fc38f5189  sglang_neuron/sglang_patches/kernel_kv_handoff.py
 cc7d2dfa07b1f229416ae737ea876dad  sglang_neuron/sglang_patches/upstream_pins.json
 2b565cd30f689f11de7ab4c7ce7ff41d  tools/dsv41/OPTIMIZATION_LOG.md
-76c1460163220e8ea21fd26db8e20989  tools/dsv41/README.md
+70dd52abe5bf56bf4e2772249a520426  tools/dsv41/README.md
 d2f20521c42c7d3ca7bceeb74e7cd6b3  tools/dsv41/agentx/agx_ix.py
 23f4a29e4eb4d328852ff95324fee95a  tools/dsv41/agentx/agx_run.sh
 435fda4d1c0dc9b1ea32ce322a5b309a  tools/dsv41/agentx/agx_summary.py
@@ -143,7 +143,7 @@ f1a77aeb03988aa8d10bdef35ce1cc2c  tools/dsv41/pd/node_env.sh
 52f9da26d20d68fe624f20a82e400cbd  tools/dsv41/pd/pd_hang_capture.sh
 94f7fdb0eab411f9fd871be2f7428846  tools/dsv41/pd/pd_remote.sh
 58334bd7f4eb83620fa4fd416228b621  tools/dsv41/pd/pd_stall_watch.sh
-b183144535493987407182c954da6f14  tools/dsv41/pd/serve_pd.sh
+928f3fd336a52fd7b5a5a691ecac3ab8  tools/dsv41/pd/serve_pd.sh
 55a7ddb2beaf50d4cc2de06023f947c3  tools/dsv41/pd/start_node.sh
 a0b2f77944ec0b3741ee76aa29934842  tools/dsv41/pd/stop_pd.sh
 cea1e994bdb0e9e69b947d9107417fd4  tools/dsv41/pd/stop_pd_node.sh

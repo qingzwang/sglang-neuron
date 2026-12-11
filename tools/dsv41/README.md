@@ -529,7 +529,6 @@ the fp32 sort ("SDK 2.34: the three changes").
 | RDH handshake overrides (prefill) | `DSV41PF_RDH_HANDSHAKE=1` | on -> off |
 | program-switch fence around the encoder sub-chunks | `DSV41CP_FENCE=enc` | `enc` -> `0` |
 | the platform's three runtime deviations on the prefill ranks (no execution barrier, vector-DGE notifications skipped, 80 MiB intra-RDH channel buffer) | `DSV41_PF_PLATFORM_RT=1` | platform values -> the runtime's defaults |
-WORKAROUND_ROWS
 
 **RDH handshake overrides.** The prefill set `NEURON_RT_DBG_ENFORCE_RDH_LOCAL_HANDSHAKE=1` and
 `NEURON_RT_DBG_ENFORCE_RDH_GLOBAL_HANDSHAKE=1` (one-node harness: `dsv41pf/dist.py`; serving: `pd/serve_pd.sh`;
@@ -562,7 +561,20 @@ times, so it is probably free, but nothing is gained by lowering it. One record 
 defaults (and the fence off) stalled during warm-up on SDK 2.34 - before the ordering edge existed, with the stall
 signature the edge removes; the PD run of this branch is the test.
 
-WORKAROUND_PARAS
+**Kept, with the reason.**
+- `NEURON_RT_EXPERIMENTAL_CC_CONTROL_FLOW_ENABLE=1` (prefill: `dsv41pf/dist.py`, `pd/serve_pd.sh`,
+  `tests_cp/run_devbox.sh`): runtime 2.35 (SDK 2.33) needs it for the collectives inside runtime-count loops (the
+  live-piece context gathers); runtime 2.36 (SDK 2.34) no longer has the name and runs the feature by default
+  (`NEURON_RT_DBG_CC_CONTROL_FLOW_ENABLE`, default on). It is set on both: required on one, ignored on the other, so
+  one checkout serves both SDKs without looking at the runtime version.
+- Decode, not changed on this branch: the lane candidate gather in HBM with uint8-typed exchange buffers
+  (`DSV41_IDX_GATHER_HBM=1`, `dsv41gk/indexer.py`) and its detector (`DSV41_IDX_GATHER_CHECK=1`). Both defects they
+  work around (the SBUF lane exchange delivering stale words; an int32 HBM all-gather that is not bit-exact) still
+  reproduce on SDK 2.33; whether they do on 2.34 is being tested. If they do not, the change would be an
+  SDK-dependent default (`DSV41_IDX_GATHER_HBM` unset = HBM on runtime 2.35, the direct SBUF exchange on 2.36, int32
+  buffers typed as int32), a new decode program and therefore a decode gate of its own; the detector stays either
+  way.
+
 ## Known issues
 
 - The encoder device stall of cp_split10 (3 in ~1,872 chunk calls on one machine, none on the PD pair) is avoided by

@@ -69,6 +69,8 @@ if [ "$ROLE" = prefill ]; then
     TORCH_NEURONX_NEFF_LOCAL_CACHE_DIR=$C/neff_local DSV41PF_CACHE=$C
   export NKI_ENABLE_TRACE_CACHE=0 UNSAFE_FP8FNCAST=1 NEURON_RT_EXEC_TIMEOUT=${NEURON_RT_EXEC_TIMEOUT:-120} \
     NEURON_RT_EXPERIMENTAL_CC_CONTROL_FLOW_ENABLE=1
+  # (NEURON_RT_EXPERIMENTAL_CC_CONTROL_FLOW_ENABLE: needed by runtime 2.35 / SDK 2.33 for collectives in runtime-count
+  # loops; unknown to runtime 2.36 / SDK 2.34, which has the feature on by default - set on both, harmless there)
   # DSV41PF_RDH_HANDSHAKE=1: the runtime's two RDH handshake debug overrides, as up to this branch (default: the
   # runtime's own setting; README "Workarounds removed")
   if [ "${DSV41PF_RDH_HANDSHAKE:-0}" = 1 ]; then
