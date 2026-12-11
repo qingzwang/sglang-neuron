@@ -27,7 +27,7 @@ import sys
 
 TABLE = {
     # prefill engine, cp_split11
-    "DSV41CP_TAIL_SPLIT": ('"0"', '"1"'), "DSV41CP_BATCH_FINALS": ('"0"', '"1"'),
+    "DSV41CP_BATCH_FINALS": ('"0"', '"1"'),
     "DSV41PF_HC_NKI": ('"0"', '"1"'), "DSV41PF_FRONT_NKI": ('"0"', '"1"'), "DSV41PF_SHARED_NKI": ('"0"', '"1"'),
     "DSV41PF_MOE_NOPAD": ('"0"', '"1"'), "DSV41PF_QB_NKI": ('"0"', '"1"'), "DSV41PF_OPATH_NKI": ('"0"', '"1"'),
     "DSV41PF_ROUTE_NKI": ('"0"', '"1"'), "DSV41PF_FFN_ACTQ_NKI": ('"0"', '"1"'), "DSV41PF_IFRONT_NKI": ('"0"', '"1"'),
@@ -121,6 +121,8 @@ ADDED = {"dsv41gk/__init__.py", "dsv41gk/paths.py", "dsv41cp/paths.py", "dsv41pf
 # collectives stall and the ordering fix"). New code, so not the release source; with DSV41PF_BL_ORDER=0 the programs
 # are the release's. Listed, not compared.
 ORDER_FIX = {"dsv41cp/tail.py", "dsv41pf/layer.py"}
+# (dsv41cp/tail.py also carries DSV41CP_TAIL_SPLIT, whose default is the release source's "0" again on the fusion
+# branch: 4-layer tail programs; README "Fewer prefill programs a call")
 # SORT_FP32: rerank_fp32 (dsv41pf/kernels/__init__.py, already PORTED) sorts fp32 copies of its int32 positions (README
 # "SDK 2.34"); same values, see there.
 PORTED = {"dsv41gk/dspark.py", "dsv41gk/dsv41_gk.py", "dsv41gk/engram.py", "dsv41gk/engram_kernel.py",

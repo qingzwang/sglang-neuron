@@ -134,7 +134,7 @@ the old value gives the old path.
 | switch (code default = release value) | meaning |
 |---|---|
 | `DSV41CP_ENC2=1` | ENC2 encoder: 3 NEFFs / 4 executions a sub-chunk, embedding + Engram on device; implies the small-row finals |
-| `DSV41CP_TAIL_SPLIT=1` | one program per decoder-tail layer L24-39 (the tail hang fix) |
+| `DSV41CP_TAIL_SPLIT=0` | 4-layer decoder-tail programs for L24-39 (this branch; the releases ran `1`, one program a layer: "Fewer prefill programs a call") |
 | `DSV41CP_BATCH_FINALS=1` | two waiting requests' finals in one engine call |
 | `DSV41CP_KV8=ci`, `DSV41CP_KV8_READ8=1`, `DSV41CP_KV8_CHECK_EVERY=256` | FP8 records for the compressed KV and index keys, record readers, writer self-check every 256th call |
 | `DSV41CP_WINHEAD=1`, `DSV41CP_WINHEAD_EARLY=1` | rank 0 produces the 136-row window head; no bf16 window pages in the push |
@@ -479,6 +479,42 @@ SDK 2.34. Change: the two sorts run on fp32 copies and cast back (positions are 
 is 2^30, so every value is exact; only sorted values are used; a CPU check against the int32 form found no
 difference). Effect on the SDK 2.34 prefill node: `cp_e2grp16384` 174.4 -> 158.0 ms, `cp_e2g1416384` 178.0 -> 162.6
 ms, 105K cold 4.010 -> 3.658 s (SDK 2.33: 3.610 s), finals unchanged, GATE2 on the 16 gate prompts identical.
+
+## Fewer prefill programs a call
+
+Branch `dsv41-trn2-pd-fuse` only. A cached final launched 26 programs back to back, 16 of them the single-layer
+decoder-tail programs of L24-39 (`DSV41CP_TAIL_SPLIT=1`). With `DSV41CP_TAIL_SPLIT=0` (the default here) L24-39 run
+as four 4-layer programs (three NEFFs: first group, middle groups, capture group): 14 launches a final. No code is
+new: it is the grouping the per-layer split replaced on 12-04, when 4-layer programs hung at a 1M context with the
+3,584-row tail of that time.
+
+SDK 2.33, one node (clean install of a057628's code, the switch as the only difference; 2026-12-11):
+
+| | per-layer tails (`1`) | 4-layer tails (`0`) |
+|---|---|---|
+| 16 gate prompts against the cp_split11 dumps | bitwise 16/16 | bitwise 16/16 |
+| launches a cached final | 26 | 14 |
+| cached finals 2K / 105K / 1M (async median) | 0.275 / 0.288 / 0.502 s | 0.269 / 0.285 / 0.500 s |
+| L24-39, sum of synced program times, 2K / 1M | 135 / 207 ms | 91 / 171 ms |
+| 105K cold | 3.622 s | 3.614 s |
+| 2,500 back-to-back finals at 1M / 600K / 200K contexts (`tests_cp/stress_tail.py`), release tail (512 rows) | (release gate) | 2,500 / 2,500, no runtime report |
+| the same with `DSV41CP_BOUNDED_TAIL=0` (the 3,584-row tail: the shape that hung 7 of 7 on 12-04/05) | - | 2,500 / 2,500, no runtime report |
+
+What the numbers say: the per-program profile syncs after every program and charges about 3 ms to each; that is
+where the earlier "1.6 ms a layer, 25 ms a final" estimate came from. Serving does not sync between programs, and
+there a removed launch is worth about 0.5 ms: the final gets 2-6 ms faster, not 25. The other merges that were
+considered (the three head programs, tail_enter, the four encoder programs of a sub-chunk) remove 1-3 launches each
+and are worth correspondingly less; they were not built.
+
+Why the old hang is not expected back: the 12-09 analysis tied it to the compiler's module reuse on large graphs
+(the encoder stall of cp_split10 was the same family), which `DSV41PF_NO_MODULE_REUSE=1` has switched off since
+cp_split11; the release tail is also 512 rows now. Both soaks above ran clean once each; that is evidence, not proof.
+`DSV41CP_TAIL_SPLIT=1` restores the per-layer programs.
+
+SDK 2.34: the three 4-layer tail programs compile with neuronx-cc 2.29 on a host (21-24 s, 2.8-3.0 MB each), and in
+all four layers of each the MoE dispatch all-gather has none of the block list's DMAs or core barriers in its
+window (the stall pattern of "SDK 2.34: collectives stall and the ordering fix"), with 2.28 and with 2.29. Not yet
+run on a 2.34 device: the PD pair decides whether `0` stays the default.
 
 ## Known issues
 

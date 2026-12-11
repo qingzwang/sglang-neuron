@@ -38,8 +38,14 @@ from dsv41pf import ops
 from dsv41pf.layout import StepLayout
 
 TAIL_GROUPS = ((20, 24), (24, 28), (28, 32), (32, 36), (36, 40))
-_SPLIT_MODE = __import__("os").environ.get("DSV41CP_TAIL_SPLIT", "1")  # hang study: 1 = one program a layer (named),
-_SPLIT, _OWN = _SPLIT_MODE == "1", _SPLIT_MODE in ("1", "2")  # 2 = the 4-layer groups, each its own traced program
+# DSV41CP_TAIL_SPLIT: how L24-39 are cut into programs. "0" (default): 4-layer programs, three NEFFs for the five groups
+# (5 launches for L20-39); "2": the same groups, each its own traced program; "1": one program a layer for L24-39 (17
+# launches; the form the releases up to this branch ran, introduced when 4-layer programs hung at a 1M context with
+# the 3,584-row tail). The values are the same in every form (bitwise on the gate prompts): the residual crosses each
+# layer boundary as a bf16 kernel output inside a multi-layer program too. tools/dsv41/README.md, "Fewer prefill
+# programs a call".
+_SPLIT_MODE = __import__("os").environ.get("DSV41CP_TAIL_SPLIT", "0")
+_SPLIT, _OWN = _SPLIT_MODE == "1", _SPLIT_MODE in ("1", "2")
 # split: hand the residual h between the per-layer programs in fp32 (= what XLA keeps inside one multi-layer program,
 # where hc_post's bf16 round + the next hc_front's .float() fold away), not re-rounded to bf16 at every boundary
 _F32 = __import__("os").environ.get("DSV41CP_TAIL_SPLIT_F32", "0") == "1"
