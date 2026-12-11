@@ -528,7 +528,7 @@ the fp32 sort ("SDK 2.34: the three changes").
 | per-layer decoder-tail programs | `DSV41CP_TAIL_SPLIT=1` | `1` -> `0` ("Fewer prefill programs a call") |
 | RDH handshake overrides (prefill) | `DSV41PF_RDH_HANDSHAKE=1` | on -> off |
 | program-switch fence around the encoder sub-chunks | `DSV41CP_FENCE=enc` | `enc` -> `0` |
-| the platform's three runtime deviations on the prefill ranks (no execution barrier, vector-DGE notifications skipped, 80 MiB intra-RDH channel buffer) | `DSV41_PF_PLATFORM_RT=1` | platform values -> the runtime's defaults |
+| the platform's four runtime deviations on the prefill ranks (no execution barrier, vector-DGE notifications skipped, 80 MiB intra-RDH channel buffer, 32 in-flight executions a core) | `DSV41_PF_PLATFORM_RT=1` | platform values -> the runtime's defaults |
 
 **RDH handshake overrides.** The prefill set `NEURON_RT_DBG_ENFORCE_RDH_LOCAL_HANDSHAKE=1` and
 `NEURON_RT_DBG_ENFORCE_RDH_GLOBAL_HANDSHAKE=1` (one-node harness: `dsv41pf/dist.py`; serving: `pd/serve_pd.sh`;
@@ -548,18 +548,20 @@ the fence in place. With `DSV41CP_FENCE=0` on SDK 2.34, one node: 16 gate prompt
 24/24 (12-10). `DSV41CP_FENCE=enc` restores it (`stock`: around every engine call).
 
 **Platform runtime deviations on the prefill ranks.** The platform starts every rank of a disaggregated role with
-`NEURON_RT_DISABLE_EXECUTION_BARRIER=1`, `NEURON_RT_DBG_VECTOR_DGE_SKIP_NOTIF=1` and
-`NEURON_RT_DBG_INTRA_RDH_CHANNEL_BUFFER_SIZE` = 80 MiB (`model_executor/runtime_init.py`: settings its own graphs
-were validated with) unless the model or the launch says otherwise. They were never chosen for this engine: the
-one-node harness, where every prefill gate of every release ran, uses the runtime's defaults for all three (barrier
-on, notifications on, 40 MiB), and a 12-08 comparison of the two environments gave identical final times. The model's
-launch hook (`dsv41serve/launch.py`, `rank_runtime_env`) now gives the prefill ranks the runtime's defaults; the
-shared platform code and the decode are unchanged. `DSV41_PF_PLATFORM_RT=1` restores the platform's values. Kept:
-the platform's queue depth of 32 executions a core (runtime default 8). A final launches 14-26 programs back to
-back; with 8 the launching thread would block on a full queue. The harness runs with 8 and shows the same final
-times, so it is probably free, but nothing is gained by lowering it. One record to know: on 12-10 a pair with these
-defaults (and the fence off) stalled during warm-up on SDK 2.34 - before the ordering edge existed, with the stall
-signature the edge removes; the PD run of this branch is the test.
+`NEURON_RT_DISABLE_EXECUTION_BARRIER=1`, `NEURON_RT_DBG_VECTOR_DGE_SKIP_NOTIF=1`,
+`NEURON_RT_DBG_INTRA_RDH_CHANNEL_BUFFER_SIZE` = 80 MiB and `NEURON_RT_XU_COMPUTE_MAX_QUEUED_REQUESTS=32`
+(`model_executor/runtime_init.py`: settings its own graphs were validated with) unless the model or the launch
+says otherwise. They were never chosen for this engine: the one-node harness, where every prefill gate of every
+release ran, uses the runtime's defaults for all four (barrier on, notifications on, 40 MiB, 8), and a 12-08
+comparison of the two environments gave identical final times. The model's launch hook (`dsv41serve/launch.py`,
+`rank_runtime_env`) now gives the prefill ranks the runtime's defaults; the shared platform code and the decode are
+unchanged. `DSV41_PF_PLATFORM_RT=1` restores the platform's values. On the in-flight limit: torch-neuronx enforces
+it itself (2.14.3.0 and 2.14.3.1: an execution above the limit waits in torch-neuronx's stream queue and is
+submitted at the next completion, the launch call returns at once), so the 14-26 back-to-back launches of a final
+neither block the host nor overflow a runtime queue with 8; all one-node final times in this file were measured
+with 8. One record to know: on 12-10 a pair with these defaults (and the fence off) stalled during warm-up on SDK
+2.34 - before the ordering edge existed, with the stall signature the edge removes; the PD run of this branch is the
+test.
 
 **Kept, with the reason.**
 - `NEURON_RT_EXPERIMENTAL_CC_CONTROL_FLOW_ENABLE=1` (prefill: `dsv41pf/dist.py`, `pd/serve_pd.sh`,

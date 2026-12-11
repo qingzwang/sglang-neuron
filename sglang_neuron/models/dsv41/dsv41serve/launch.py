@@ -54,13 +54,14 @@ def rank_runtime_env(role) -> dict:
     """The Neuron runtime settings a rank of ``role`` starts with over the platform's role defaults
     (model_executor.runtime_init.runtime_defaults), unless the launch environment sets them.
 
-    Prefill: the platform gives its disaggregated roles three settings that deviate from the Neuron runtime's own
-    defaults - no per-execution barrier, no notification on vector DGE transfers, a doubled intra-RDH channel buffer -
-    which its own graphs were validated with. The dsv41cp engine runs its own programs; every one-node gate of it has
-    always run with the runtime's defaults for the three. So the prefill ranks take the runtime's defaults:
-    DSV41_PF_PLATFORM_RT=1 keeps the platform's values instead. The platform's queue depth for the prefill (32 queued
-    executions a core; the runtime's default is 8) is kept: a final launches 14-26 programs back to back and a full
-    queue would block the launching thread.
+    Prefill: the platform gives its disaggregated roles four settings that deviate from the Neuron runtime's own
+    defaults - no per-execution barrier, no notification on vector DGE transfers, a doubled intra-RDH channel buffer,
+    32 instead of 8 in-flight executions a core - which its own graphs were validated with. The dsv41cp engine runs
+    its own programs; every one-node gate of it has always run with the runtime's defaults for the four. So the
+    prefill ranks take the runtime's defaults: DSV41_PF_PLATFORM_RT=1 keeps the platform's values instead.
+    The in-flight limit is enforced by torch-neuronx itself (OperationExecutionEngine: an execution above the limit
+    stays in its stream queue and is submitted at the next completion; the launch call returns at once), in 2.14.3.0
+    and 2.14.3.1 alike, so a final's burst of 14-26 launches neither blocks nor fails with 8.
     Decode: the platform's settings, unchanged."""
     if role != "prefill" or os.environ.get("DSV41_PF_PLATFORM_RT", "0") == "1":
         return {}
@@ -68,4 +69,5 @@ def rank_runtime_env(role) -> dict:
         "NEURON_RT_DISABLE_EXECUTION_BARRIER": "0",  # runtime default: the per-execution barrier on
         "NEURON_RT_DBG_VECTOR_DGE_SKIP_NOTIF": "0",  # runtime default
         "NEURON_RT_DBG_INTRA_RDH_CHANNEL_BUFFER_SIZE": str(40 * 2**20),  # runtime default (the platform: 80 MiB)
+        "NEURON_RT_XU_COMPUTE_MAX_QUEUED_REQUESTS": "8",  # runtime / torch-neuronx default (the platform: 32)
     }
