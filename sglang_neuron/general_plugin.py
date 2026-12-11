@@ -290,6 +290,10 @@ def _register_launch_hooks() -> None:
     crash_diagnostics_platform.register(HookRegistry, HookType.REPLACE)
     # a multi-worker HTTP server keeps SGLang's fatal SIGQUIT handler under Uvicorn's supervisor
     http_fatal_sigquit.register(HookRegistry, HookType.AROUND, HookType.REPLACE)
+    # the HTTP server builds its /metrics exposition in a worker thread, not on its event loop
+    from sglang_neuron.sglang_patches import metrics_off_loop
+
+    metrics_off_loop.register(HookRegistry, HookType.REPLACE)
     # SGLang's PP passes over the server arguments run here, before the policy is exported; the hooks keep the overlap
     # schedule on for a pipelined decode, reading the policy when they run
     from sglang_neuron.sglang_patches import pp_overlap_schedule

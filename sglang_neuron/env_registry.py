@@ -89,6 +89,9 @@ KNOBS: dict = {
     # HiCache L2's host<->device copies (mem_cache/host_pool.py)
     "SGLANG_NEURON_HICACHE_ASYNC_LOAD": CONFIG,
     "SGLANG_NEURON_HICACHE_STATS": DEBUG,
+    # the HTTP server's /metrics (sglang_patches/metrics_off_loop): the exposition's cache age, and upstream's route
+    "SGLANG_NEURON_METRICS_CACHE_S": CONFIG,
+    "SGLANG_NEURON_METRICS_ON_LOOP": CONFIG,
     "SGLANG_NEURON_HICACHE_VERIFY": DEBUG,
     "SGLANG_NEURON_HICACHE_INJECT_FILE": DEBUG,
     "SGLANG_NEURON_HICACHE_MALLOC_PROBE_FILE": DEBUG,
