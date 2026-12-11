@@ -328,6 +328,54 @@ AgentX, concurrency 16, 1 h, golden acceptance length 3.51, 0 errors in 1668 req
 | prefill final call, cached turns of <= 2048 new tokens, p50 / p90 | 0.276 / 0.325 s |
 | decode step | 56.9 ms |
 
+### PD pair on SDK 2.34: results of this branch (2026-12-10 / 12-11)
+
+Configuration: clean checkout of rev `a057628` on both nodes (`verify/install_clean.sh`, 183 manifest files; package
+hashes dsv41cp `336ee2f5`, dsv41pf `47662b09`, dsv41gk `0e633896`, dsv41serve `b7597125`); DLAMI Neuron SDK 2.34.0
+(neuronx-cc 2.29.16866, nki 0.8.0, torch-neuronx 2.14.3.1, runtime 2.36.8); the public nki-library at its pin with
+this branch's patch (`NKILIB_OK ... patched`), no other kernel library; release defaults (no switch passed), FP8
+KV; fresh compile caches. The summary lines the numbers below are copied from are in `verify/results/sdk234/`.
+
+Accuracy, pair `a57r1` (real acceptance; `results/sdk234/evals_a57r1.txt`):
+
+| | SDK 2.34, this branch (a057628) | SDK 2.33, rev 81349cf (the table above) |
+|---|---|---|
+| GSM8K | 96.82 | 97.04 |
+| MMLU-Pro | 85.70 | 85.40 |
+| AIME 2025 greedy | 66.67 | 56.67 and 66.67 |
+| AIME x8 at T 0.9 | 77.50 / 74.58 / 71.25, pooled 74.44 | 70.00 / 72.50 / 75.00, pooled 72.50 |
+
+All four are within run noise of the SDK 2.33 results (the note under the SDK 2.33 table on greedy AIME and the x8
+confidence interval applies here too).
+
+AgentX, concurrency 16, 1 h, golden acceptance length 3.51 (InferenceX aggregated results):
+
+| | run `a57agx` (a057628, clean checkout) | run `p234agx3` (the hour before, same programs) | SDK 2.33 (above) |
+|---|---|---|---|
+| requests profiled / total, errors | 1,717 / 1,894, 0 errors | 1,712 / 1,889, 0 errors | 1,668, 0 errors |
+| TTFT mean / p50 / p90 / p95 | 1.132 / 0.892 / 2.070 / 2.531 s | 1.210 / 1.036 / 2.129 / 2.726 s | 1.252 / 1.113 / 2.192 / 2.899 s |
+| full-response interactivity p50 / p90 | 56.22 / 49.12 tok/s/user | 56.26 / 48.76 | 56.29 / 48.78 |
+| TPOT p50 / p90 | 17.8 / 20.4 ms | 17.8 / 20.5 ms | 17.8 / 20.5 ms |
+| end-to-end latency p50 / p90 | 6.78 / 41.09 s | 6.82 / 40.84 s | - |
+| output throughput | 459.8 tok/s | 460.7 tok/s | 455.5 tok/s |
+| per accelerator, total / output | 1890 / 14.37 tok/s | 1893 / 14.40 tok/s | 1855 tok/s total |
+
+`p234agx3` ran the day before on the tree that became this branch's last two code commits (the port at 3838270 with
+the ordering edge and the fp32 sort applied as patches); the compiled programs of the clean checkout are
+byte-identical to that run's apart from debug information, so the two hours are two runs of the same code. TTFT p50
+is sensitive on this workload: the TTFT distribution is flat between p40 and p60 (0.74-1.24 s), and runs of one
+configuration differ by about 0.15 s there (the same workload, cache hit rate and prefill engine time in both hours:
+final-call p50 0.281 s in each). Mean and p90 are the numbers to compare.
+
+Stability: 0 stalls in 14,720 prefill engine calls with the ordering edge (four AgentX hours, two eval sets, the
+probes; 5,012 of them on the clean checkout: 2,367 in `a57agx`, 2,645 in the probes and evals of `a57r1`), against 3
+stalls in about 4,886 calls without it ("SDK 2.34: the three changes"). 16 probe prompts: output texts identical
+16/16 to the earlier SDK 2.34 pairs.
+
+Prefill on one node of the pair, SDK 2.34, with all three changes (the 12-10 confirming run on the prefill node):
+cached finals 2K / 105K / 1M 0.278 / 0.295 / 0.506 s; 105K cold 3.658 s; `cp_e2grp16384` 158.0 ms (`cp_e2g1416384`
+162.6 ms); GATE2 on the 16 gate prompts identical to the SDK 2.34 run without the changes; boundary suite 24/24.
+
 ### PD pair: the releases
 
 The previous release as measured on the pair, and what was expected of cp_split11 before the run above (it is
@@ -414,8 +462,10 @@ False) and added to the routing weights the block list reads, so the block list 
 has completed (`DSV41PF_BL_ORDER`: `all` = every program with the dispatch, the default; `tail` = the decoder tail
 only; `0` = off, the earlier programs). It is a workaround for a compiler / runtime interaction, not a fix of it.
 
-Evidence (PD pair, SDK 2.34, this branch, `DSV41PF_BL_ORDER=all`): 0 stalls in 7,340 engine calls (two valid AgentX
-c16 hours and the full evals); GATE2 on the 16 gate prompts identical; boundary suite 24/24; evals within noise. Cost,
+Evidence (PD pair, SDK 2.34, this branch, `DSV41PF_BL_ORDER=all`): 0 stalls in 14,720 prefill engine calls (four
+AgentX c16 hours, two eval sets and the probes: 9,708 calls on the patched tree of 12-10 and 5,012 on the clean
+checkout of `a057628`), against 3 stalls in about 4,886 calls without the edge; GATE2 on the 16 gate prompts
+identical; boundary suite 24/24; evals within noise ("PD pair on SDK 2.34: results of this branch"). Cost,
 with / without the edge: cached finals 2K / 105K / 1M 0.282 / 0.296 / 0.514 s against 0.2795 / 0.297 / 0.516 s; 105K
 cold 4.010 against 4.008 s; the 16K encoder group program 174.4 against 174.0 ms.
 

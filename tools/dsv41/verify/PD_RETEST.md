@@ -108,6 +108,17 @@ starts from the clean checkout. Nothing is passed besides per-run settings:
    TTFT mean / p50 / p90 1.237 / 1.079 / 2.116 s, 455.6 tok/s.
 5. `pd/stop_pd.sh all`.
 
+Expected numbers on SDK 2.34 (this branch at `a057628`, `tools/dsv41/README.md` "PD pair on SDK 2.34: results of this
+branch"; summary files in `verify/results/sdk234/`):
+- accuracy within run noise of GSM8K 96.82 / MMLU-Pro 85.70 / AIME greedy 66.67 / AIME x8 pooled 74.44 (and of the
+  SDK 2.33 values above);
+- AgentX c16, 1 h, `AL=3.51`: VALID, 0 errors; TTFT mean 1.13-1.21 s, p90 2.07-2.13 s (p50 0.89-1.04 s: it moves
+  by ~0.15 s between runs of the same configuration, compare mean and p90); interactivity p50 / p90 56.2 / 48.8-49.1
+  tok/s/user; TPOT p50 / p90 17.8 / 20.4-20.5 ms; output 460 tok/s; per accelerator 1890 tok/s;
+- no hang report in either server log (0 stalls in 14,720 prefill engine calls on this code);
+- one node of the pair (prefill): cached finals 2K / 105K / 1M 0.278 / 0.295 / 0.506 s, 105K cold 3.658 s,
+  `cp_e2grp16384` 158.0 ms.
+
 Report rev, package hashes, start proof, and the results; they go into the placeholder section of
 `tools/dsv41/README.md` ("PD pair: this checkout").
 
