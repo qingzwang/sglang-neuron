@@ -33,7 +33,7 @@ TABLE = {
     "DSV41PF_ROUTE_NKI": ('"0"', '"1"'), "DSV41PF_FFN_ACTQ_NKI": ('"0"', '"1"'), "DSV41PF_IFRONT_NKI": ('"0"', '"1"'),
     "DSV41CP_KV8": ('"0"', '"ci"'), "DSV41CP_KV8_READ8": ('"0"', '"1"'), "DSV41PF_MOE_W8MIX": ('"0"', '"1"'),
     "DSV41CP_WINHEAD": ('"0"', '"1"'), "DSV41CP_WINHEAD_EARLY": ('"0"', '"1"'),
-    "DSV41CP_KV8_CHECK_EVERY": ('"1"', '"256"'), "DSV41CP_ENC2": ('"0"', '"1"'), "DSV41CP_FENCE": ('"0"', '"enc"'),
+    "DSV41CP_KV8_CHECK_EVERY": ('"1"', '"256"'), "DSV41CP_ENC2": ('"0"', '"1"'),
     "DSV41PF_NO_MODULE_REUSE": ('"0"', '"1"'), "DSV41CP_CMASK_ONCE": ('"0"', '"1"'), "DSV41PF_BL_SPLIT": ('"0"', '"1"'),
     "DSV41CP_STUB": ('"1"', '"0"'),
     # serving glue (the same value on both roles, or read on one role only)
@@ -44,9 +44,9 @@ TABLE = {
 }
 # edits TABLE's rule does not cover: (file, release text, this checkout's text)
 EXTRA = [
-    # the fence mode was read a second time as os.environ[...]: with the default now "enc" it must not need the variable
+    # the fence mode is read a second time: as os.environ.get, like the first read (default "0" = the release source's)
     ("dsv41cp/engine.py", 'self._install_fence(os.environ["DSV41CP_FENCE"])',
-     'self._install_fence(os.environ.get("DSV41CP_FENCE", "enc"))'),
+     'self._install_fence(os.environ.get("DSV41CP_FENCE", "0"))'),
 ]
 # fixed machine paths -> the package's paths.py helper: (file, release text, this checkout's text, occurrences)
 GK_IMP = "from dsv41gk import paths as _paths"

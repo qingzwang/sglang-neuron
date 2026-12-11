@@ -138,7 +138,7 @@ the old value gives the old path.
 | `DSV41CP_BATCH_FINALS=1` | two waiting requests' finals in one engine call |
 | `DSV41CP_KV8=ci`, `DSV41CP_KV8_READ8=1`, `DSV41CP_KV8_CHECK_EVERY=256` | FP8 records for the compressed KV and index keys, record readers, writer self-check every 256th call |
 | `DSV41CP_WINHEAD=1`, `DSV41CP_WINHEAD_EARLY=1` | rank 0 produces the 136-row window head; no bf16 window pages in the push |
-| `DSV41CP_FENCE=enc` | the platform's NEFF-keyed program fence around the encoder sub-chunks |
+| `DSV41CP_FENCE=0` | no program-switch fence (branch `dsv41-trn2-pd-clean`; the releases ran `enc`: "Workarounds removed") |
 | `DSV41CP_CMASK_ONCE=1` | candidate mask built once (cp_split11) |
 | `DSV41PF_BL_SPLIT=1` | split MoE block-list scatter (cp_split11) |
 | `DSV41PF_BL_ORDER=all` | the MoE block list is ordered after the dispatch all-gather (not a release switch: added on this branch, see "SDK 2.34: collectives stall and the ordering fix"; `tail`, `0` = other values) |
@@ -527,6 +527,7 @@ the fp32 sort ("SDK 2.34: the three changes").
 |---|---|---|
 | per-layer decoder-tail programs | `DSV41CP_TAIL_SPLIT=1` | `1` -> `0` ("Fewer prefill programs a call") |
 | RDH handshake overrides (prefill) | `DSV41PF_RDH_HANDSHAKE=1` | on -> off |
+| program-switch fence around the encoder sub-chunks | `DSV41CP_FENCE=enc` | `enc` -> `0` |
 WORKAROUND_ROWS
 
 **RDH handshake overrides.** The prefill set `NEURON_RT_DBG_ENFORCE_RDH_LOCAL_HANDSHAKE=1` and
@@ -537,6 +538,14 @@ one more peer handshake per RDH step and never skipping the global handshake of 
 runtime's default, on SDK 2.34: 16 gate prompts GATE2 identical, boundary suite 24/24, decode core test 16/16
 (12-10). The decode never set them. `DSV41PF_RDH_HANDSHAKE=1` restores them (as an argument of `run_devbox.sh`, or
 in the environment of `serve_pd.sh`).
+
+**Program-switch fence.** `DSV41CP_FENCE=enc` put the platform's program-switch fence (a device drain and a host
+meeting of the 64 ranks whenever the next execution is a different NEFF) around the encoder sub-chunks; it was added
+against the encoder stall of cp_split10. For these programs the fence's device wait does nothing (the engine's
+programs are already ordered on each rank), and both stall families met since were inside ONE program: the
+cp_split10 stall went away with `DSV41PF_NO_MODULE_REUSE`, the SDK 2.34 stalls with the ordering edge, each with
+the fence in place. With `DSV41CP_FENCE=0` on SDK 2.34, one node: 16 gate prompts GATE2 identical, boundary suite
+24/24 (12-10). `DSV41CP_FENCE=enc` restores it (`stock`: around every engine call).
 
 WORKAROUND_PARAS
 ## Known issues

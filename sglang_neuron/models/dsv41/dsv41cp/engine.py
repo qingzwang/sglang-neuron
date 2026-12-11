@@ -117,8 +117,8 @@ class PrefillEngineCP:
             from dsv41cp import enc2 as _E2
             if _E2.ON:
                 _E2.init(self)
-            if os.environ.get("DSV41CP_FENCE", "enc") != "0" and self.D is not None:  # platform program-switch fence
-                self._install_fence(os.environ.get("DSV41CP_FENCE", "enc"))
+            if os.environ.get("DSV41CP_FENCE", "0") != "0" and self.D is not None:  # platform program-switch fence
+                self._install_fence(os.environ.get("DSV41CP_FENCE", "0"))
 
     def _init_device(self):
         """The real engine: dsv41pf's weight loading / program runner (its replicated caches sized minimal), the

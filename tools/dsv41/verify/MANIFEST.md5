@@ -14,7 +14,7 @@ f06f735354931f340b1c1741d2cb8907  sglang_neuron/models/dsv41/dsv41cp/_gk/host.py
 9fba4444cb32ff710f78a492a7b38234  sglang_neuron/models/dsv41/dsv41cp/btail.py
 97ad6201d01937cdc53dfb4154d822a1  sglang_neuron/models/dsv41/dsv41cp/ctxmap.py
 eec5651a371deef743ae98dd150a3233  sglang_neuron/models/dsv41/dsv41cp/enc2.py
-b0628355b49c854f58b672579519aef7  sglang_neuron/models/dsv41/dsv41cp/engine.py
+51384c08cd46ad79e91189bb6d9daaa5  sglang_neuron/models/dsv41/dsv41cp/engine.py
 1f73fd605c88e14448d00c83f99dd7a5  sglang_neuron/models/dsv41/dsv41cp/hicache.py
 d41d8cd98f00b204e9800998ecf8427e  sglang_neuron/models/dsv41/dsv41cp/kernels/__init__.py
 c1b5343d26d0ef29480003b730bfad7f  sglang_neuron/models/dsv41/dsv41cp/kernels/ctx_into.py
@@ -118,7 +118,7 @@ e068610024385c3daed9879fd3f82787  sglang_neuron/models/dsv41/dsv41serve/worker.p
 b8fc009eb6b1c15d4b0d9d9fc38f5189  sglang_neuron/sglang_patches/kernel_kv_handoff.py
 cc7d2dfa07b1f229416ae737ea876dad  sglang_neuron/sglang_patches/upstream_pins.json
 2b565cd30f689f11de7ab4c7ce7ff41d  tools/dsv41/OPTIMIZATION_LOG.md
-1e68a176935a9540b3a0e49cc85e2763  tools/dsv41/README.md
+82c7f2d8eede510cf818d2d242571ff5  tools/dsv41/README.md
 d2f20521c42c7d3ca7bceeb74e7cd6b3  tools/dsv41/agentx/agx_ix.py
 23f4a29e4eb4d328852ff95324fee95a  tools/dsv41/agentx/agx_run.sh
 435fda4d1c0dc9b1ea32ce322a5b309a  tools/dsv41/agentx/agx_summary.py
@@ -181,7 +181,7 @@ f62eba3c7d56034f4b4137815edb5d8c  tools/dsv41/verify/PD_RETEST.md
 878943a6d31cc1e0017cf220e6211a43  tools/dsv41/verify/install_clean.sh
 311cf88e2852cd01ff122fd333e6f9bf  tools/dsv41/verify/make_bundle.sh
 00cc9b17ba3c32c4b558481ede5d456a  tools/dsv41/verify/make_manifest.sh
-2dedf614445f25aa168140d2bf46dc76  tools/dsv41/verify/release_defaults.py
+8267c2ce05faae377dc2f070700c076c  tools/dsv41/verify/release_defaults.py
 9c5c7929a4dccdf1defd8a23a4a19966  tools/dsv41/verify/results/sdk234/agentx_a57agx.txt
 1305564c0c15a9f45d9d014608e7dd48  tools/dsv41/verify/results/sdk234/agentx_a57agx_inferencex.json
 9575f8452d42926541fc05a6963b2991  tools/dsv41/verify/results/sdk234/agentx_p234agx3.txt
