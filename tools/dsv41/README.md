@@ -433,6 +433,43 @@ cycles. Two AgentX starts before `c2agx3` did not produce a point, for reasons o
 the eval pair still exiting, and one pair was killed in warm-up by a stop command of the test driver that the remote
 command service delivered late.
 
+### PD pair: TTFT changes (branch `dsv41-trn2-pd-ttft`, SDK 2.34)
+
+Two server-side changes on top of the cleanup branch, each behind a switch that restores the previous behaviour:
+
+| change | where | switch (default) |
+|---|---|---|
+| a forward's final calls (cached finals, batched pairs) run before its chunk continuation | `dsv41serve/prefill_host_cp.py` `extend` / `_call_order` | `DSV41_PF_FINALS_FIRST` (`1`; `0` = SGLang's batch order) |
+| the HTTP server's `/metrics` exposition is built in a worker thread, not on its event loop | `sglang_neuron/sglang_patches/metrics_off_loop.py` | `SGLANG_NEURON_METRICS_ON_LOOP` (unset; `1` = upstream's route), `SGLANG_NEURON_METRICS_CACHE_S` (`1.0`) |
+
+The first is a pure reorder of one forward's calls, the same on every rank, so no output can change. Upstream's `/metrics`
+builds the whole multi-process exposition (about 3.5 MB, 20K series, 0.35-1 s) synchronously inside its coroutine,
+and nothing else runs on that server's loop meanwhile. The harness scrapes both servers continuously, so in an
+AgentX hour the prefill server's loop stood still for 606 s and the decode server's for 482 s. Each request that
+arrived then waited before its route started, and so did the first token the decode streamed back. The replacement
+serves the same registry with byte-identical output.
+
+AgentX, concurrency 16, 1 h, acceptance length 3.51 (InferenceX aggregated results):
+
+| | `t2agx` (both changes) | `t1agx` (finals first) | cleanup branch: `c2agx3` / `c2agx4` / `c2ttft` |
+|---|---|---|---|
+| TTFT mean / p50 / p90 / p95 | 0.851 / 0.607 / 1.472 / 2.196 s | 1.232 / 1.078 / 2.124 / 2.707 s | 1.202 / 1.068 / 2.052 / 2.791, 1.242 / 1.123 / 2.183 / 2.651, 1.244 / 1.128 / 2.122 / 2.766 s |
+| full-response interactivity p50 / p90 | 56.09 / 53.05 tok/s/user | 56.45 / 49.75 | 56.51 / 49.63, 56.39 / 49.44, 56.52 / 50.18 |
+| TPOT p50 / p90 | 17.8 / 18.8 ms | 17.7 / 20.1 ms | 17.7 / 20.1, 17.7 / 20.2, 17.7 / 19.9 ms |
+| output throughput | 462.5 tok/s | 457.0 tok/s | 456.6, 459.0, 457.6 tok/s |
+| prefill final call p50 / p90 | 0.279 / 0.439 s | 0.281 / 0.463 s | 0.280 / 0.459, 0.280 / 0.461, 0.281 / 0.496 s |
+| HTTP event-loop stalls > 100 ms, prefill / decode | 11 / 3 | 2,014 / 1,356 | (not measured) |
+
+Both hours had 0 stalls and 0 errors, and the 16 probe texts are identical to the earlier SDK 2.34 runs. Finals first
+removed the in-batch wait of cached finals (p90 290 -> 66 ms), but that wait was too rare to move the headline. The
+`/metrics` change took route entry from p90 698 to 25 ms and decode first output from p90 659 to 22.5 ms.
+
+**Scrape rate caveat:** these numbers are at the harness's continuous scraping. With a 15-60 s production scrape
+interval, upstream's route stops the loop 0.35-1 s per scrape (0.6-7 % of the time): a p99-class delay of up to ~1 s
+for requests and streamed tokens, which the change removes. The gain is smaller at p50 / p90 than shown above.
+
+Segment summaries (logging-only stamps): `verify/results/sdk234_ttft/`.
+
 ### PD pair: the releases
 
 The previous release as measured on the pair, and what was expected of cp_split11 before the run above (it is
@@ -673,8 +710,12 @@ of the finals unaffected (final call p50 0.280 s).
   program is about 35% larger, e.g. ~12-14 MB against ~9-10.6 MB). Byte differences between NEFFs of the same cache
   key are NOT evidence: NEFFs carry non-deterministic metadata.
 - AgentX c32 was not measured on this release (a c32 point on an earlier build was prefill-bound).
-- TTFT is dominated by re-tokenising the full prompt on every turn in a single tokenizer process (~2 ms per 1K
-  tokens; p50 ~0.26 s, p90 ~1.3 s at the AgentX workload), not by prefill compute (final call p50 0.276 s).
+- TTFT is not dominated by tokenisation. Rendering and tokenising a ~100K-token conversation takes ~70 ms
+  (deepseek-recipe, about 0.6-1 ms per 1K tokens). Measured per request on the pair with both TTFT changes, the
+  remaining non-engine time is:
+  - the KV hand-off to the decode: final call end -> on the decode, p50 72 / p90 562 ms;
+  - the decode pre-allocation round trip (bootstrap): p50 42 / p90 112 ms;
+  - queueing behind other requests' engine calls: p50 64 / p90 394 ms.
 - A restart costs ~8-12 min of warm-up (prefill 495 s with every program cached); a first start from empty compile
   caches 22.5 min.
 - AIME greedy at n = 30 is not a usable acceptance statistic: at concurrency 16 two runs of one pair gave 56.67 and

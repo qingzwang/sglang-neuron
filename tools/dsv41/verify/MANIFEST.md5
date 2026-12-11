@@ -1,3 +1,4 @@
+2a6df2433b64c1003c134c1c382b1cfc  docs/guides/reference-configuration.md
 1d85604cefe6755f082c65c08411150c  sglang_neuron/disaggregation/balancer.py
 b5b2b65cf8397cc6f5f220753976bb4e  sglang_neuron/env_registry.py
 f39b1f4ab52d63c5201c69854aa3762b  sglang_neuron/general_plugin.py
@@ -116,9 +117,10 @@ e068610024385c3daed9879fd3f82787  sglang_neuron/models/dsv41/dsv41serve/worker.p
 9e6925b940aafc537b4296b3e965bb8a  sglang_neuron/models/dsv41/dsv41serve/xfer_p3.py
 5f32340e02e4a0a1d9d8f7ba53cc316a  sglang_neuron/sglang_patches/dsa_platform_adjustments.py
 b8fc009eb6b1c15d4b0d9d9fc38f5189  sglang_neuron/sglang_patches/kernel_kv_handoff.py
+0f9a31a3aa4f8b45d00f00195ee18184  sglang_neuron/sglang_patches/metrics_off_loop.py
 cc7d2dfa07b1f229416ae737ea876dad  sglang_neuron/sglang_patches/upstream_pins.json
 2b565cd30f689f11de7ab4c7ce7ff41d  tools/dsv41/OPTIMIZATION_LOG.md
-6cd0d1eaf29acd04fe07b7dcf1cd5252  tools/dsv41/README.md
+9eb5d768eddfc2d22027127c8dd1587c  tools/dsv41/README.md
 d2f20521c42c7d3ca7bceeb74e7cd6b3  tools/dsv41/agentx/agx_ix.py
 23f4a29e4eb4d328852ff95324fee95a  tools/dsv41/agentx/agx_run.sh
 435fda4d1c0dc9b1ea32ce322a5b309a  tools/dsv41/agentx/agx_summary.py
@@ -180,7 +182,7 @@ a605018a4db755a285959b5d8db5ce73  tools/dsv41/third_party/fetch_nkilib.sh
 6afc3185850d27b7c84d97115ea4cf2b  tools/dsv41/verify/host_check.py
 878943a6d31cc1e0017cf220e6211a43  tools/dsv41/verify/install_clean.sh
 311cf88e2852cd01ff122fd333e6f9bf  tools/dsv41/verify/make_bundle.sh
-00cc9b17ba3c32c4b558481ede5d456a  tools/dsv41/verify/make_manifest.sh
+40e11193b2ebbb085eb58110104cb6f1  tools/dsv41/verify/make_manifest.sh
 1bef99a65eb073d2ad9e94ff554d4976  tools/dsv41/verify/release_defaults.py
 9c5c7929a4dccdf1defd8a23a4a19966  tools/dsv41/verify/results/sdk234/agentx_a57agx.txt
 1305564c0c15a9f45d9d014608e7dd48  tools/dsv41/verify/results/sdk234/agentx_a57agx_inferencex.json
@@ -189,3 +191,6 @@ e45aa8d9175679fe5632e40481a791bb  tools/dsv41/verify/results/sdk234/evals_a57r1.
 6255ddb53fe524a7904bcb6b8e733f9e  tools/dsv41/verify/results/sdk234_clean/agentx_c2agx3.txt
 6fc3a4f6b94e40a64f1a1abbf250a9e0  tools/dsv41/verify/results/sdk234_clean/agentx_c2agx4.txt
 388a4f2421215428bd987142e9b7c00d  tools/dsv41/verify/results/sdk234_clean/evals_c2r1_c2e2.txt
+161c438e7ba07a1c4d254a0679f7bac9  tools/dsv41/verify/results/sdk234_ttft/agentx_t1agx.txt
+8e16d67fd99c366a4fbcc4ab6c7fda75  tools/dsv41/verify/results/sdk234_ttft/agentx_t2agx.txt
+a2c8904e9323b19270a0137a1e9dd070  tools/dsv41/verify/results/sdk234_ttft/ttft_split_t1_t2.txt

@@ -1,0 +1,13 @@
+# TTFT segments (ms, p50 / p90), all requests, from the logging-only stamps (not part of the branch); balancer receipt -> first chunk
+segment                                   t1agx (finals first)   t2agx (+ metrics off loop)
+balancer sent -> prefill route entered    2 / 698                2 / 25
+render + tokenize                         71 / 202               75 / 178
+dispatch -> scheduler receive (poll)      7 / 556                7 / 528
+scheduler receive -> first engine call    62 / 634 (c2ttft)      64 / 394
+engine calls                              321 / 795 (c2ttft)     314 / 665
+return (final end -> first chunk)         89 / 1006              83 / 573
+  of which final end -> KV on the decode  77 / 619               72 / 562
+  of which decode -> decode HTTP output   1.6 / 659              1.7 / 22.5
+event-loop stalls > 100 ms, prefill HTTP  2,014 (1,417 s)        11 (1.7 s)
+event-loop stalls > 100 ms, decode HTTP   1,356 (1,136 s)        3 (0.4 s)
+cached finals: batch entry -> own call    p90 290 (c2ttft) -> 66 (t1agx)

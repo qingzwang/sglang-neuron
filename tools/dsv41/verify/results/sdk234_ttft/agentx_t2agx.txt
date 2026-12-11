@@ -1,0 +1,4 @@
+# AgentX c16, 1 h, acceptance length 3.51, run t2agx (64b979d: + /metrics built off the event loop; agentx/agx_ix.py summary)
+TTFT mean / p50 / p90 / p95 0.851 / 0.607 / 1.472 / 2.196 s; intvty (full_response) p50 / p90 56.09 / 53.05 tok/s/user; TPOT p50 / p90 17.8 / 18.8 ms; e2el p50 / p90 6.42 / 40.46 s; output 462.5 tok/s; per GPU total 1901 / output 14.45 tok/s
+requests total 1904, profiled 1727, warm-up dropped 177, errors 0; duration 3621 s; prefill 1,912 requests / 2,388 engine calls, 0 stalls; final call p50 / p90 0.279 / 0.439 s
+# the harness scrapes both servers' /metrics continuously (aiperf --server-metrics); at a 15-60 s production scrape the gain is smaller (see the README)
