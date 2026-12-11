@@ -127,7 +127,7 @@ ORDER_FIX = {"dsv41cp/tail.py", "dsv41pf/layer.py"}
 # "SDK 2.34"); same values, see there.
 # CLEANUP: files of the workaround removals of branch dsv41-trn2-pd-clean (each behind a switch that restores the
 # release behaviour; README "Workarounds removed"). Listed, not compared.
-CLEANUP = {"dsv41pf/dist.py"}
+CLEANUP = {"dsv41pf/dist.py", "dsv41serve/launch.py"}
 PORTED = {"dsv41gk/dspark.py", "dsv41gk/dsv41_gk.py", "dsv41gk/engram.py", "dsv41gk/engram_kernel.py",
           "dsv41gk/head_sample.py", "dsv41gk/indexer.py", "dsv41gk/moe.py", "dsv41gk/rows_device.py",
           "dsv41gk/step_kernel.py", "dsv41pf/kernels/__init__.py", "dsv41pf/kernels/coll_kernels.py", "dsv41pf/ops.py"}
