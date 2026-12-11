@@ -1,0 +1,4 @@
+# GSM8K / MMLU-Pro through the PD pair, install of ff7df40 (pair t5r1, before the t5agx hour); 16 probes text-identical to the earlier SDK 2.34 runs
+gsm8k    n 1319 accuracy 0.9689 no_answer 0.0   truncated 0.0008 mean_completion_tokens 208.7
+mmlupro  n 1000 accuracy 0.8510 no_answer 0.005 truncated 0.004  mean_completion_tokens 335.1
+# reference (cleanup branch fa77af0): 0.9704 / 0.8560; earlier pair runs: GSM8K 0.9666-0.9704, MMLU-Pro 0.845-0.857

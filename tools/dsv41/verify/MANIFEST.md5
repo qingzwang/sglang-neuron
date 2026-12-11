@@ -121,7 +121,7 @@ b8fc009eb6b1c15d4b0d9d9fc38f5189  sglang_neuron/sglang_patches/kernel_kv_handoff
 0f9a31a3aa4f8b45d00f00195ee18184  sglang_neuron/sglang_patches/metrics_off_loop.py
 cc7d2dfa07b1f229416ae737ea876dad  sglang_neuron/sglang_patches/upstream_pins.json
 2b565cd30f689f11de7ab4c7ce7ff41d  tools/dsv41/OPTIMIZATION_LOG.md
-9eb5d768eddfc2d22027127c8dd1587c  tools/dsv41/README.md
+9c321991b40a8e9f435a2bcbed4035a8  tools/dsv41/README.md
 d2f20521c42c7d3ca7bceeb74e7cd6b3  tools/dsv41/agentx/agx_ix.py
 23f4a29e4eb4d328852ff95324fee95a  tools/dsv41/agentx/agx_run.sh
 435fda4d1c0dc9b1ea32ce322a5b309a  tools/dsv41/agentx/agx_summary.py
@@ -194,4 +194,8 @@ e45aa8d9175679fe5632e40481a791bb  tools/dsv41/verify/results/sdk234/evals_a57r1.
 388a4f2421215428bd987142e9b7c00d  tools/dsv41/verify/results/sdk234_clean/evals_c2r1_c2e2.txt
 161c438e7ba07a1c4d254a0679f7bac9  tools/dsv41/verify/results/sdk234_ttft/agentx_t1agx.txt
 8e16d67fd99c366a4fbcc4ab6c7fda75  tools/dsv41/verify/results/sdk234_ttft/agentx_t2agx.txt
+1f531fd92f09175e8801bb696e121add  tools/dsv41/verify/results/sdk234_ttft/agentx_t4agx.txt
+70893b6dfe815ce946870674b9cbb26c  tools/dsv41/verify/results/sdk234_ttft/agentx_t5agx.txt
+b0e244094880a5dd66107d6155a8a60b  tools/dsv41/verify/results/sdk234_ttft/evals_ff7df40.txt
+39f2fa9e8144f07ebbbd749a9d36b0fc  tools/dsv41/verify/results/sdk234_ttft/handoff_t4_t5.txt
 a2c8904e9323b19270a0137a1e9dd070  tools/dsv41/verify/results/sdk234_ttft/ttft_split_t1_t2.txt
