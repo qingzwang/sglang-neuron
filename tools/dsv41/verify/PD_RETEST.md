@@ -8,6 +8,17 @@ the public nki-library checkout made by `third_party/fetch_nkilib.sh` (section 2
 `ff50ee0`, `af09332` (the ordering edge) and `16a72b2` (the fp32 sort; `tools/dsv41/README.md`, Expected numbers);
 later commits touch only `tools/dsv41`.
 
+Branch `dsv41-trn2-pd-clean` (4-layer decoder tails and the workaround removals of `tools/dsv41/README.md`
+"Workarounds removed") was gated on one node on SDK 2.33 at `258ae38`; the PD pair is its SDK 2.34 validation. What
+that run must check beyond the usual list: the prefill ranks' environment (`/proc/<pid>/environ` of a rank: no
+`NEURON_RT_DBG_ENFORCE_RDH_*`, `NEURON_RT_DISABLE_EXECUTION_BARRIER=0`, `NEURON_RT_DBG_VECTOR_DGE_SKIP_NOTIF=0`,
+`NEURON_RT_DBG_INTRA_RDH_CHANNEL_BUFFER_SIZE=41943040`, `NEURON_RT_XU_COMPUTE_MAX_QUEUED_REQUESTS=8`); no
+`DSV41CP_FENCE` line in the prefill log; 14 launches a cached final (three `tail_cp*4` programs); warm-up completes
+(the 12-10 stall with runtime defaults was in warm-up); 0 stalls over the evals and two AgentX hours; final-call
+p50 / p90 not above the pushed branch's (0.281 / 0.470 s). Each item has its own switch to go back:
+`DSV41CP_TAIL_SPLIT=1`, `DSV41PF_RDH_HANDSHAKE=1`, `DSV41CP_FENCE=enc`, `DSV41_PF_PLATFORM_RT=1` (start_node.sh K=V
+arguments).
+
 Names used below: `REPO` = this checkout on the driver; `T` = the install directory, the SAME path on both
 nodes: a new sibling of the existing deployment directory on the instance store, named `dsv41_clean` (a name starting
 with `dsv41` keeps it inside `pd_remote.sh`'s rm allowlist). The checkout becomes `$T/sglang-neuron`; the compile-cache
@@ -27,7 +38,7 @@ driver and from it on each node, or `scp`. Check the md5 on the node against the
     bash /tmp/sglang-neuron/tools/dsv41/verify/install_clean.sh /tmp/sglang-neuron-dsv41.tgz $T
 
 Expect `INSTALL_OK ... manifest files verified` and the four package hashes
-`dsv41cp 336ee2f5 dsv41pf 47662b09 dsv41gk 0e633896 dsv41serve b7597125` (identical on both nodes and to the
+`dsv41cp 9f683e0e dsv41pf 121597c9 dsv41gk 0e633896 dsv41serve 748a606c` (identical on both nodes and to the
 one-node gate). The target must not exist: a second install goes to a new directory (and a new path recompiles).
 Install the same way on the driver, or use `$REPO` there.
 

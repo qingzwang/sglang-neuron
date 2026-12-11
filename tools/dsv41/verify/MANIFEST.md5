@@ -118,7 +118,7 @@ e068610024385c3daed9879fd3f82787  sglang_neuron/models/dsv41/dsv41serve/worker.p
 b8fc009eb6b1c15d4b0d9d9fc38f5189  sglang_neuron/sglang_patches/kernel_kv_handoff.py
 cc7d2dfa07b1f229416ae737ea876dad  sglang_neuron/sglang_patches/upstream_pins.json
 2b565cd30f689f11de7ab4c7ce7ff41d  tools/dsv41/OPTIMIZATION_LOG.md
-7b1a6fa312ec85530b4e7cd575bc7452  tools/dsv41/README.md
+6dbe00a36ae03dfd97decae710f2c926  tools/dsv41/README.md
 d2f20521c42c7d3ca7bceeb74e7cd6b3  tools/dsv41/agentx/agx_ix.py
 23f4a29e4eb4d328852ff95324fee95a  tools/dsv41/agentx/agx_run.sh
 435fda4d1c0dc9b1ea32ce322a5b309a  tools/dsv41/agentx/agx_summary.py
@@ -176,7 +176,7 @@ e0322f2eeac465aaa8bf6549b6169cb1  tools/dsv41/tests_cp/replay_calls.py
 5406f47d5408e1f365d125cadaa82532  tools/dsv41/tests_cp/stress_tail.py
 a605018a4db755a285959b5d8db5ce73  tools/dsv41/third_party/fetch_nkilib.sh
 4b945ad65f6b9e98e36632083edc3eea  tools/dsv41/third_party/nkilib_dsv41.patch
-f62eba3c7d56034f4b4137815edb5d8c  tools/dsv41/verify/PD_RETEST.md
+84ca76dc4247e7acf7279ea18a55e574  tools/dsv41/verify/PD_RETEST.md
 6afc3185850d27b7c84d97115ea4cf2b  tools/dsv41/verify/host_check.py
 878943a6d31cc1e0017cf220e6211a43  tools/dsv41/verify/install_clean.sh
 311cf88e2852cd01ff122fd333e6f9bf  tools/dsv41/verify/make_bundle.sh

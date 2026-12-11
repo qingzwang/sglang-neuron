@@ -530,6 +530,25 @@ the fp32 sort ("SDK 2.34: the three changes").
 | program-switch fence around the encoder sub-chunks | `DSV41CP_FENCE=enc` | `enc` -> `0` |
 | the platform's four runtime deviations on the prefill ranks (no execution barrier, vector-DGE notifications skipped, 80 MiB intra-RDH channel buffer, 32 in-flight executions a core) | `DSV41_PF_PLATFORM_RT=1` | platform values -> the runtime's defaults |
 
+SDK 2.33, one node, the branch with all new defaults (clean install of `258ae38`, fresh compile cache, no switch
+in the environment; 2026-12-11) against the pushed branch `dsv41-trn2-pd-public-nkilib` on the same machine:
+
+| | pushed branch (9a443dd's code) | this branch |
+|---|---|---|
+| 16 gate prompts against the cp_split11 dumps | bitwise 16/16 | bitwise 16/16 |
+| boundary suite | 24/24 | 24/24 |
+| launches a cached final | 26 | 14 |
+| cached finals 2K / 105K / 1M (async median) | 0.275 / 0.288 / 0.502 s | 0.266 / 0.284 / 0.495 s |
+| sum of synced program times of a final, 2K / 1M | 0.345 / 0.522 s | 0.315 / 0.481 s |
+| 105K cold | 3.622 s | 3.600 s |
+| 16K encoder group programs (`cp_e2grp16384` / `cp_e2g1416384`) | 159.7 / 160.7 ms | 159.7 / 159.7 ms |
+| 300 dense ~100K colds, median / p90 | 3.36 / 3.55 s (rev ff50ee0) | 300/300, 3.35 / 3.54 s, no hang report |
+| 2,500 back-to-back finals at 1M / 600K / 200K (`tests_cp/stress_tail.py`) | - | 2,500/2,500, no runtime report |
+
+The platform runtime item does not exist on one node (the harness always ran with the runtime's defaults); it is
+exercised only by the PD pair. Not yet run on SDK 2.34 as a whole: the PD pair validates this branch (16 probes,
+evals, two AgentX hours, the stall count).
+
 **RDH handshake overrides.** The prefill set `NEURON_RT_DBG_ENFORCE_RDH_LOCAL_HANDSHAKE=1` and
 `NEURON_RT_DBG_ENFORCE_RDH_GLOBAL_HANDSHAKE=1` (one-node harness: `dsv41pf/dist.py`; serving: `pd/serve_pd.sh`;
 `tests_cp/run_devbox.sh`). They came with the launch scripts of an earlier model on this platform; no DeepSeek-V4.1
