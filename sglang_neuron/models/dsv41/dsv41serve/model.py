@@ -130,6 +130,9 @@ class DSV41GKForCausalLM(NeuronModel):
             from dsv41serve import sched_aging
 
             sched_aging.install()  # bounded waits under shortest-prefill-first (this scheduler process)
+            from dsv41serve import early_send
+
+            early_send.install()  # a final's KV send right after its own call (DSV41_PF_EARLY_SEND)
 
     # -- weights ------------------------------------------------------------------------------------------------------
     def load_weights(self, weights):

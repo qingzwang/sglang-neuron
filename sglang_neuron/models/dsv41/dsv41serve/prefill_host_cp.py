@@ -503,6 +503,9 @@ class PrefillHostCP:
         else:
             with _LOCK:
                 PREFILL_DEVICE[int(req.bootstrap_room)] = (rid, P, R, tok, bt)
+            from dsv41serve import early_send
+
+            early_send.after_final(req, tok)  # DSV41_PF_EARLY_SEND: queue its KV send now, not after the forward
         self._p0_dump(P, bt)
         self.stats["rows"] += P
         self.stats["s"] += dt
