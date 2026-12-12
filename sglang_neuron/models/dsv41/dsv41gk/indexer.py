@@ -75,7 +75,7 @@ _LG_STRIDED = __import__("os").environ.get("DSV41_IDX_LG_STRIDED", "1") == "1"  
 _USER_NCAP = int(__import__("os").environ.get("DSV41_IDX_USER_NCAP", "0"))
 # Candidate-only scoring (idx_select_cand): the candidate-user layers (24 / 28 / 32 / 36) score ONLY layer 20's
 # candidate keys (2,048 blocks x 8 keys a row) instead of the masked full-length scan. A TRACE-TIME property of the
-# GK (the kernel's cand_compact argument, the runtime's DSV41_IDX_CAND_COMPACT=1): every chip and slot of the one
+# GK (the kernel's cand_compact argument, the runtime's DSV41_IDX_CAND_COMPACT, default 1): every chip and slot of the one
 # target program takes it, at every context length. The candidates are exactly the keys the scan's mask leaves
 # alive, so the top-512 is the scan's SET up to the cut's tie class; the 512 slots come out in another order (the
 # scan's order is a by-product of its two-stage top-k, not a function of the scores), which changes the attention's
@@ -86,7 +86,7 @@ CAND_COMPACT = False
 # scan must round: it ranks with nisa.topk, bf16 only, over the whole context; the candidate path has 16,384 scores a
 # row). The lanes all-gather FP32 scores, idx_exact.exact_topk takes the exact top-512 of the union (ties, now rare,
 # to the lowest position) and the merge ranks its 0/1 selection. Default 1 (0: the bf16 cut of the first version);
-# it only matters on the candidate path, which DSV41_IDX_CAND_COMPACT (default 0) enables.
+# it only matters on the candidate path, which DSV41_IDX_CAND_COMPACT (default 1) enables.
 _CAND_FP32 = __import__("os").environ.get("DSV41_IDX_CAND_FP32", "1") == "1"
 _QWIDE = __import__("os").environ.get("DSV41_IDX_QWIDE", "1") == "1"  # default on (gate 12-12: token-identical)
 _HW_ROWS = [None]  # trace-time handle: head_weights' stacked row weights [128, 8] bf16 SBUF (CAND_COMPACT)

@@ -180,11 +180,12 @@ class DSv41GKCore:
         # DSV41_GK_SAMPLE=0: the greedy-only head (sampled requests are rejected at admission)
         self.sampling = os.environ.get("DSV41_GK_SAMPLE", "1") == "1"
         self._fn = self._dfn = None
-        # DSV41_IDX_CAND_COMPACT=1: the target program's candidate-user index layers (24-36) score only layer 20's
+        # DSV41_IDX_CAND_COMPACT (default 1; 0 restores the full-length scan): the target program's candidate-user
+        # index layers (24-36) score only layer 20's
         # candidate keys (indexer.idx_select_cand), on EVERY chip and slot: one target program, as without the switch.
         # (A second, scan-only variant chosen by slot or by step was dropped: ranks that hold two loaded target
         # programs and run different ones in a call do not meet in the collectives.)
-        self.cand_compact = os.environ.get("DSV41_IDX_CAND_COMPACT", "0") == "1"
+        self.cand_compact = os.environ.get("DSV41_IDX_CAND_COMPACT", "1") == "1"
         self._bufs, self._turn = {}, 0
         self.debug_log = []
 
