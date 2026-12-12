@@ -482,13 +482,14 @@ def _send_device(mgr, peer_name, dst_kv_indices):
         if PF_ENGINE == "cp":
             from dsv41serve import xfer_p3 as XP3
 
-            nb, h = XP3.push_room(mgr, peer_name, fr, room, host.PREFILL_DEVICE[room], slot)
+            nb, hs = XP3.push_room(mgr, peer_name, fr, room, host.PREFILL_DEVICE[room], slot)
+            h = hs[0]  # the cache writes, as before: upstream's worker awaits it
         else:
             nb, h = XD.push_room(mgr, peer_name, fr, room, host.PREFILL_DEVICE[room], slot, None)
+            hs = [h]
         done.add(r)
         acc[0] += nb
-        if h is not None:
-            acc[2].append(h)
+        acc[2].extend(x for x in hs if x is not None)  # every posted write of the room, waited for below
         if done >= takers:  # every peer's writes are posted: wait for all, then the record is free
             XD.wait_handles(mgr, acc[2], f"cache writes of room {room}")
             _defer_release(room, acc[2])

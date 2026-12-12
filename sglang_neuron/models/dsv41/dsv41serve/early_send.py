@@ -19,7 +19,20 @@ same requests in the same order (extend's call order), so the ranks' sends match
 
 The scheduler is the one running the current forward: ``Scheduler.run_batch`` is wrapped to record it. Both targets are
 md5-pinned against SGLang 43881a7: a different SGLang refuses to start with the switch on.
-DSV41_PF_EARLY_SEND=0: SGLang's send after the forward (as up to this switch)."""
+DSV41_PF_EARLY_SEND=0: SGLang's send after the forward (as up to this switch).
+
+The radix-cache checkpoint after the forward (DSV41_PF_LATE_CHECKPOINT, default 1): ``checkpoint_disagg_prefill``
+(SGLang's tree insert of the request's whole token sequence, then a match over it) takes host time that grows with the
+request's length; ``after_final`` as a whole took 16 / 103 / 640 ms (p50 / p90 / max) in an AgentX hour, up to
+~0.8 ms per 1K tokens of the request. Run inside ``after_final`` it delays the rest of the forward: the next call, and the second final of a batched pair whose room
+registers only after it. So ``after_final`` queues the send first and leaves the checkpoint to the wrapped
+``process_batch_result_disagg_prefill``, which checkpoints the early-sent requests (in batch order, before SGLang's
+pass over the others) at the point where SGLang always did. Nothing reads the request's tree state in between: the
+inflight queue that later releases the request is polled after process_batch_result, and the send reads only the
+request's own req_to_token row (the DSv4.1 hand-off pushes from the block table the plugin registered at the final
+call, so its bytes do not depend on the checkpoint either). Requires SGLang's KV checksum off (it digests req_to_token
+pages, which a checkpoint may repoint). DSV41_PF_LATE_CHECKPOINT=0: the checkpoint inside after_final, before the
+send (SGLang's order)."""
 from __future__ import annotations
 
 import copy
@@ -29,12 +42,13 @@ import os
 logger = logging.getLogger(__name__)
 
 ON = os.environ.get("DSV41_PF_EARLY_SEND", "1") == "1"
+LATE_CKPT = os.environ.get("DSV41_PF_LATE_CHECKPOINT", "1") == "1"
 _PBR = ("sglang.srt.disaggregation.prefill", "SchedulerDisaggregationPrefillMixin.process_batch_result_disagg_prefill")
 _RUN = ("sglang.srt.managers.scheduler", "Scheduler.run_batch")
 _TARGETS_MD5 = {_PBR: "27a83c0ccd496600b2d4eca00577a840", _RUN: "afa792c782bfe5e3914d892209b15982"}
 _SCHED = [None]
 _INSTALLED = [False]
-STATS = {"early": 0, "normal": 0}
+STATS = {"early": 0, "normal": 0, "late_checkpoints": 0}
 
 
 def install() -> None:
@@ -62,6 +76,9 @@ def install() -> None:
             return pbr0(self, batch, result)
         for r in batch.reqs:
             r.__dict__.pop("_dsv41_early_sent", None)
+            if r.__dict__.pop("_dsv41_checkpoint_due", False):  # DSV41_PF_LATE_CHECKPOINT: SGLang's checkpoint
+                self.checkpoint_disagg_prefill(r)
+                STATS["late_checkpoints"] += 1
         view_b, view_r = copy.copy(batch), copy.copy(result)
         view_b.reqs = [batch.reqs[i] for i in keep]
         view_r.next_token_ids = result.next_token_ids[keep] if len(keep) else result.next_token_ids[:0]
@@ -76,7 +93,9 @@ def install() -> None:
     if "process_batch_result_disagg_prefill" in vars(Scheduler):  # a class-level copy would bypass the mixin's
         Scheduler.process_batch_result_disagg_prefill = process_batch_result_disagg_prefill
     _INSTALLED[0] = True
-    logger.info("DSv41 prefill: a final's KV send is queued right after its own engine call (DSV41_PF_EARLY_SEND=1)")
+    logger.info("DSv41 prefill: a final's KV send is queued right after its own engine call (DSV41_PF_EARLY_SEND=1); "
+                "its radix-cache checkpoint %s", "after the forward (DSV41_PF_LATE_CHECKPOINT=1)" if LATE_CKPT else
+                "before its send (DSV41_PF_LATE_CHECKPOINT=0)")
 
 
 def _ordinary(req) -> bool:
@@ -104,12 +123,16 @@ def after_final(req, tok: int) -> bool:
     # process_batch_result_disagg_prefill's ordinary branch, step by step (SGLang 43881a7, md5-pinned above)
     req.time_stats.set_prefill_finished_time()
     req.output_ids.append(int(tok))
-    sched.checkpoint_disagg_prefill(req)
+    late = LATE_CKPT and getattr(sched, "kv_checksum_computer", None) is None
+    if not late:
+        sched.checkpoint_disagg_prefill(req)
     sched.disagg_prefill_inflight_queue.append(req)
     req.hidden_states_tensor = None
     req.output_dsa_topk_indices = None
     sched.send_kv_chunk(req, last_chunk=True)
     req.time_stats.set_prefill_transfer_queue_entry_time()
     req._dsv41_early_sent = True
+    if late:
+        req._dsv41_checkpoint_due = True
     STATS["early"] += 1
     return True

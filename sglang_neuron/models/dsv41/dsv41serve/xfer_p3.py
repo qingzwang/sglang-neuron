@@ -343,9 +343,20 @@ def descs(prefill_rank: int, fr: dict, entry, room_small=None):
     return np.concatenate(loc).astype(np.int64), np.concatenate(rem).astype(np.int64)
 
 
+# DSV41_XFER_RECORD_POSTED (default 1): rank 0's host record (carry_r2, meta) to decode rank 0 is posted like the cache
+# writes, and its two handles are waited for with the room's other writes (handoff._send_device: wait_handles before the
+# room concludes), instead of each being waited for in turn before the next peer's writes are posted. The same writes of
+# the same bytes to the same places; only the waits move. The decode reads the record only after the room's Success,
+# which needs every handle DONE, so "meta after carry" was never what made it safe. The meta source is one 128-B row a
+# GK slot (in the one registered 4 KiB block), so two rooms' records never share a source buffer. 0: the synchronous
+# carry, then meta (as up to this switch).
+RECORD_POSTED = _os.environ.get("DSV41_XFER_RECORD_POSTED", "1") == "1"
+
+
 def push_room(mgr, peer_name, fr: dict, room, entry, slot: int):
     """This rank's part of ``room`` to decode peer ``fr``: the VRAM writes (one transfer, posted: its handle), and
-    on rank 0 to decode rank 0 the host record (carry_r2, then meta; synchronous). Returns (bytes, handle or None)."""
+    on rank 0 to decode rank 0 the host record (carry_r2, then meta; posted under DSV41_XFER_RECORD_POSTED, else
+    synchronous). Returns (bytes, [cache-write handle or None, then the record's posted handles])."""
     from dsv41serve import prefill_host_cp
     from dsv41serve import stage as ST
     from dsv41serve import xfer_device as XD
@@ -358,7 +369,7 @@ def push_room(mgr, peer_name, fr: dict, room, entry, slot: int):
         _SMALL_REG[room] = mgr.agent.register_memory(
             [XD.tensor_reg(small[n], _SRC["dev"]) for n in (("win_head",) if WINHEAD else ()) + ("win_tail", "dspark_win",
                                                                                               "carry_r2")], "VRAM")
-    nb, handle = 0, None
+    nb, handles = 0, [None]
     _dump_push(rank, fr, room, entry, slot, small)
     if int(fr["slot"]) == slot:
         loc, rem = descs(rank, fr, entry, small)
@@ -369,27 +380,41 @@ def push_room(mgr, peer_name, fr: dict, room, entry, slot: int):
                 raise RuntimeError(f"DSv4.1 P3: NIXL refused the cache writes of room {room}")
             if mgr.agent.transfer(h) == "ERR":
                 raise RuntimeError(f"DSv4.1 P3: NIXL could not post the cache writes of room {room}")
-            handle = h
+            handles[0] = h
             nb += int(loc[:, 1].sum())
     if rank == 0 and int(fr["rank"]) == 0:  # host record: carry_r2, then meta (dstage record `slot`)
         lay, _ = ST.layout()
         base = int(fr["base"]) + slot * int(fr["rec"])
         c = small["carry_r2"]
         cb = int(c.numel() * c.element_size())
-        XD._xfer(mgr, peer_name, [(XD.addr(c), cb, _SRC["dev"])], "VRAM", [(base + lay["carry_r2"][0], cb, 0)], "DRAM",
-                 f"carry of room {room}")
-        m = XD._meta_buf(mgr)
-        M = ST.META
-        m[:] = 0
-        XD._META["seq"] = XD._META.get("seq", 0) + 1
-        m[M["MAGIC"]], m[M["ROOM"]], m[M["P"]], m[M["ROWS_FROM"]] = ST.MAGIC, int(room), int(entry[1]), int(entry[2])
-        m[M["FIRST_TOKEN"]] = int(entry[3])
-        m[M["KV_FMT"]] = KV_FMT
-        m[M["SEQ"]] = m[M["SEQ_END"]] = XD._META["seq"]
-        XD._xfer(mgr, peer_name, [(int(m.ctypes.data), 128, 0)], "DRAM", [(base + lay["meta"][0], 128, 0)], "DRAM",
-                 f"meta of room {room}")
+        write = XD._post if RECORD_POSTED else XD._xfer
+        try:
+            h = write(mgr, peer_name, [(XD.addr(c), cb, _SRC["dev"])], "VRAM", [(base + lay["carry_r2"][0], cb, 0)],
+                      "DRAM", f"carry of room {room}")
+            if RECORD_POSTED:
+                handles.append(h)
+            m = XD._meta_buf(mgr, slot if RECORD_POSTED else 0)
+            M = ST.META
+            m[:] = 0
+            XD._META["seq"] = XD._META.get("seq", 0) + 1
+            m[M["MAGIC"]], m[M["ROOM"]], m[M["P"]], m[M["ROWS_FROM"]] = ST.MAGIC, int(room), int(entry[1]), int(entry[2])
+            m[M["FIRST_TOKEN"]] = int(entry[3])
+            m[M["KV_FMT"]] = KV_FMT
+            m[M["SEQ"]] = m[M["SEQ_END"]] = XD._META["seq"]
+            h = write(mgr, peer_name, [(int(m.ctypes.data), 128, 0)], "DRAM", [(base + lay["meta"][0], 128, 0)], "DRAM",
+                      f"meta of room {room}")
+            if RECORD_POSTED:
+                handles.append(h)
+        except Exception:
+            if RECORD_POSTED:  # this call's posted writes are not the caller's yet: let them settle before it fails
+                try:
+                    XD.wait_handles(mgr, [x for x in handles if x is not None], f"posted writes of room {room}",
+                                    timeout=10.0)
+                except Exception:  # noqa: BLE001
+                    pass
+            raise
         nb += cb + 128
-    return nb, handle
+    return nb, handles
 
 
 _DUMPED = set()

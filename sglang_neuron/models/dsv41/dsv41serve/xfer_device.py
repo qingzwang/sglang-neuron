@@ -235,18 +235,22 @@ def _xfer(mgr, peer_name, local, lkind, remote, rkind, what):
 _META = {}
 
 
-def _meta_buf(mgr):
-    """Prefill rank 0's host meta source (16 int64), registered as DRAM once per NIXL agent."""
+def _meta_buf(mgr, row: int = 0):
+    """Prefill rank 0's host meta source: row ``row`` (16 int64 = 128 B; a GK slot, < 32) of one 4 KiB block,
+    registered as DRAM once per NIXL agent."""
     import numpy as np
 
+    if not 0 <= int(row) < 4096 // 128:
+        raise ValueError(f"meta source row {row} outside the registered block")
     if "buf" not in _META:
         raw = np.zeros(4096 // 8 * 2, np.int64)
         off = (-raw.ctypes.data) % 4096 // 8
-        _META["raw"], _META["buf"] = raw, raw[off:off + 16]
+        _META["raw"], _META["block"] = raw, raw[off:off + 4096 // 8]
+        _META["buf"] = _META["block"][:16]
     if _META.get("agent") is not mgr.agent:
         _META["reg"] = mgr.agent.register_memory([(int(_META["buf"].ctypes.data), 4096, 0, "")], "DRAM")
         _META["agent"] = mgr.agent
-    return _META["buf"]
+    return _META["block"][16 * int(row):16 * int(row) + 16]
 
 
 def push_room(mgr, peer_name, fr: dict, room, entry, slot: int, host0):
