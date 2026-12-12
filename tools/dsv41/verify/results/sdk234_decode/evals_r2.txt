@@ -1,0 +1,10 @@
+# Accuracy through the PD pair, SDK 2.34, R2 on (single program, FP32 cut) + R5 + late drafts (e996dae, pair nBr1, 12-12)
+gsm8k             n 1319  accuracy 0.9727
+aime x8 (T 0.9)   3 runs of 240: 0.7250 / 0.7083 / 0.7542, pooled n 720 0.7292
+mmlupro standard  n 1000  0.8510 with R2 vs 0.8580 without (the same two runs below, the 1,000 standard questions inside them)
+# acceptance set = the standard 1,000 (its spread across releases 84.5-85.8); the 4,000 set below is a diagnostic only
+# R5 + late drafts without R2 (90e854f, pair g2r1): gsm8k 0.9697, mmlupro 0.8580; probes 16/16 text-identical to the earlier builds
+# R2 on: 16 probes 12/16 text-identical, first word 16/16 (the probes are 150-250K tokens: candidate path)
+# confirming start of this branch (32d8434, no switch set, pair relr1, 12-12 22:31): warm-up passed, GATHER_BAD / BAD_EVENT 0,
+# 16 probes 16/16 text-identical to the R2 hour's install (nBr1); the NKI kernel cache keys of its programs are the R2-on
+# install's (10 / 10, none of the R2-off-only keys); NEFF bytes differ only as a new install path makes them differ

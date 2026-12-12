@@ -149,6 +149,9 @@ the old value gives the old path.
 | `DSV41_PF_ENGINE=cp`, `DSV41_XFER_DEVICE=1`, `DSV41_XFER_FP8=1` | prefill role on `dsv41cp`; device-to-device push; FP8 records into the decode's `kv_stage` (converted on device at admit) |
 | `DSV41_PF_AGE_PASSES=250`, `DSV41CP_DEFER_WARM=1` | prefill scheduler aging under shortest-prefill-first; warm-up after the stores are built |
 | `DSV41_ATTN_FP8=1`, `DSV41_EMIT_LOGITS=1`, `DSV41_ENGRAM=device` | decode: FP8 attention weights (W8A16), the logit shard for top-k / top-p requests, device Engram |
+| `DSV41_MHC_ROWSPLIT=1`, `DSV41_IDX_LG_STRIDED=1`, `DSV41_IDX_QWIDE=1` | decode (this branch, "Decode step"): mHC streams row-split across the LNC2 pair, strided lane-gather copies, index query quant on 128 partitions; bit-identical |
+| `DSV41_LATE_DRAFTS=1` | decode (this branch): the drafter's drafts are read at the next step (before any admit / release), not inside the step; token-identical |
+| `DSV41_IDX_CAND_COMPACT=1`, `DSV41_IDX_CAND_FP32=1` | decode (this branch): index layers 24-36 score only layer 20's candidate keys, on every slot, top-512 cut on FP32 scores; not bitwise (`0` restores the full-length scan) |
 
 Already the release value in the release sources (unchanged): `DSV41CP_BOUNDED_REPLAY=1`, `DSV41CP_BOUNDED_TAIL=1`,
 `DSV41CP_EG_PREFETCH=1`, `DSV41CP_TAIL_RT=1`, `DSV41CP_SINGLE=1`, `DSV41CP_MAXP=1048576`, `DSV41CP_KV8_REC=1`,
@@ -553,6 +556,19 @@ step is one device call over all slots, and that boundary is where the poll alre
 over one step (56.6 ms). Streaming the first token before admission would put output out before the KV is admitted. So
 this branch leaves it as it is.
 
+### PD pair on SDK 2.34: this branch (decode step, 2026-12-12)
+
+Expected of a clean install of this branch with no switch set (measured on the pair with the same code; "Decode step"):
+
+| check | expected |
+|---|---|
+| decode start | warm-up passes; lane-gather detector and BAD_EVENT 0 |
+| 16 probes | agreement with the scan builds (12/16 text-identical, first word 16/16); text-identical to the R2 hour's install |
+| GSM8K / MMLU-Pro (standard 1,000) / AIME x8 pooled | 97.27 / 85.10 / 72.92 (MMLU-Pro spread across releases 84.5-85.8) |
+| AgentX c16, 3600 s, AL 3.51: TTFT mean / p50 / p90 / p95 | 0.836 / 0.596 / 1.490 / 2.277 s |
+| interactivity p50 / p90; TPOT p50 / p90 | 64.28 / 60.71 tok/s/user; 15.5 / 16.5 ms |
+| output throughput; decode step mean | 478.6 tok/s; 50.24 ms |
+
 ### PD pair: the releases
 
 The previous release as measured on the pair, and what was expected of cp_split11 before the run above (it is
@@ -569,6 +585,62 @@ bitwise to cp_split10 on the 16 gate prompts):
 | prefill final floor p50 | 0.309 s | expected ~0.28 s |
 | decode step | 56.9 ms (7.9 slots busy, realized AL 3.50) | same decode |
 | cached final at 100K / 1M | 0.364 s / 0.537 s | expected ~0.33 s / ~0.51 s |
+
+## Decode step
+
+Three decode changes on top of the TTFT branch, each behind a switch whose default is the new path (setting the old
+value gives the old path):
+
+| change | where | switch (default) | bitwise |
+|---|---|---|---|
+| R5: the mHC residual streams row-split across the LNC2 pair; the HBM lane gather's copies as one strided DMA per (rank, half); the index query's FP4 fake-quant on 128 partitions | `dsv41gk/dsv41_gk.py`, `indexer.py`, `fq.py` | `DSV41_MHC_ROWSPLIT`, `DSV41_IDX_LG_STRIDED`, `DSV41_IDX_QWIDE` (`1`) | yes (16 probes text-identical) |
+| late drafts: the step returns right after the drafter launch; its drafts are read (rank-0 broadcast) at the start of the next step or before any admit / release, so SGLang's work between steps runs under the drafter's device time | `dsv41gk/runtime_core.py` `finish_drafts` | `DSV41_LATE_DRAFTS` (`1`) | yes (the same values reach the same slots; broadcast order unchanged; 16 probes text-identical with the switch on and off) |
+| R2: index layers 24 / 28 / 32 / 36 score only layer 20's 2,048 candidate blocks (16,384 keys a row) instead of the masked full-length scan, on every chip and slot (one target program), with the top-512 cut taken on the FP32 scores | `dsv41gk/indexer.py` `idx_select_cand`, `idx_exact.py` | `DSV41_IDX_CAND_COMPACT` (`1`; `0` = the scan), `DSV41_IDX_CAND_FP32` (`1`; `0` = bf16 cut) | no (below) |
+
+Decode step (GK step, decode log, AgentX c16): 56.65 ms (before) -> 53.76 ms (R5 + late drafts) -> 50.24 ms (+ R2).
+
+AgentX, concurrency 16, 1 h, acceptance length 3.51 (InferenceX aggregated results; all VALID, 0 stalls):
+
+| | `r2agx2` (R2 + R5 + late drafts) | `g2agx2` / `g2agx` (R5 + late drafts) | `t6agx2` (before) |
+|---|---|---|---|
+| TTFT mean / p50 / p90 / p95 | 0.836 / 0.596 / 1.490 / 2.277 s | 0.811 / 0.590 / 1.385 / 2.016, 0.831 / 0.596 / 1.497 / 2.158 s | 0.821 / 0.592 / 1.345 / 2.051 s |
+| full-response interactivity p50 / p90 | 64.28 / 60.71 tok/s/user | 59.26 / 55.76, 59.24 / 55.90 | 56.32 / 53.03 |
+| TPOT p50 / p90 | 15.5 / 16.5 ms | 16.9 / 17.9 ms | 17.8 / 18.8 ms |
+| output throughput | 478.6 tok/s | 469.1, 469.9 tok/s | 462.0 tok/s |
+| decode step mean / p50 / p90 | 50.24 / 50.4 / 51.2 ms | 53.76 / 54.1 / 56.2, 53.76 / 54.0 / 56.1 ms | 56.65 / 57.1 / 59.2 ms |
+
+Decode step by the longest active context of the step (logging-only stamps, includes ~1.8 ms of residual drafts read):
+
+| longest context | < 128K | 128-256K | 256-512K | 512K-1M |
+|---|---|---|---|---|
+| R5 + late drafts (`g2agx`) | 48.9 ms | 50.1 | 53.4 | 55.6 |
+| + R2 (`r2agx2`) | 48.4 ms | 48.9 | 50.1 | 50.9 |
+
+Where the late drafts save time: the drafter call is asynchronous, the target call is not (it returns after the
+program ran). Before, the step waited 3.57 ms for the drafts before SGLang's result processing, streaming, queue polls
+and next batch; now 1.2-1.8 ms of that wait is left. About 3 ms a step is spent outside the GK step.
+
+Accuracy through the pair with R2 on: GSM8K 97.27; AIME x8 pooled 72.92 (three runs 72.50 / 70.83 / 75.42); MMLU-Pro
+on the standard 1,000 questions **85.10 with R2 against 85.80 without in the same runs** (the acceptance set; its
+spread across releases is 84.5-85.8). On a 4,000-question diagnostic set (the 1,000 plus 3,000 further MMLU-Pro test
+questions, seed 1; a diagnostic, not an acceptance number), paired on the same install and day: 85.62 with R2 against
+85.40 without, +0.22 points [-0.38, +0.83], 72 right->wrong / 81 wrong->right, McNemar p 0.52; two runs without R2
+differ in 13-23 answers. R2 changes about 4 % of the answers in both directions and nothing on balance. R5 and the
+late drafts are token-identical (16 probes; GSM8K 96.97, MMLU-Pro 85.80). Summaries: `verify/results/sdk234_decode/`.
+
+Why R2 is not bitwise: its candidates are exactly the keys the scan's mask leaves alive, so it selects the scan's set
+up to the cut, but (a) past 512 keys a row the cut can take other keys of the tie class (the FP32 cut is the exact
+top-512 of the device's FP32 scores and changes 1-5 keys at the cut against the scan's bf16 ranking), and (b) the 512
+slots come out in another order, which changes the attention's fp32 summation order; the model's FP8 / FP4
+fake-quant stages amplify a one-ulp difference to percent level within two to three stages. Control: the scan's own
+selection attended in a permuted slot order diverges at least as much (greedy, 16 chat prompts: 2/16 continuations
+kept with all layers permuted, 7/16 with layers 24-39 permuted, 7/16 with R2).
+
+Tried and parked: the fused single-call step (`DSV41_FUSED=1`: out-of-vocab tokens from its device-built verify rows
+on the current build; not gated since 12-04); touched-only routed experts on a TP-sliced store (R4: no gain at c16);
+a two-variant R2 (the candidate program only for slots past 16K keys): chips that run different target programs in
+one call do not meet in the world collectives - the decode returned out-of-vocab tokens or stalled (execution
+timeout) on its first short request.
 
 ## Verifying a clean checkout
 
@@ -802,5 +874,9 @@ of the finals unaffected (final call p50 0.280 s).
   - queueing behind other requests' engine calls: p50 64 / p90 394 ms.
 - A restart costs ~8-12 min of warm-up (prefill 495 s with every program cached); a first start from empty compile
   caches 22.5 min.
+- Decode step changes: no gain below ~16K context (R2 scores 16,384 candidate keys a row whatever the length); one
+  active slot is ~1.3 ms slower than 16 (dev box); TTFT p95 2.277 s in the R2 hour (2.016-2.158 s without) is not
+  attributed (the prefill is unchanged; p90 1.490 s inside the earlier spread); R2 was validated on SDK 2.34 only (the
+  PD pair), not re-gated on SDK 2.33.
 - AIME greedy at n = 30 is not a usable acceptance statistic: at concurrency 16 two runs of one pair gave 56.67 and
   66.67 (the greedy output depends on the decode slot). Accuracy is judged on GSM8K, MMLU-Pro and AIME x8 pooled.

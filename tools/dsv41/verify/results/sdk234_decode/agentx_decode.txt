@@ -1,0 +1,8 @@
+# AgentX c16, 1 h, acceptance length 3.51, PD pair SDK 2.34 (agentx/agx_ix.py summaries)
+# t6agx2: dsv41-trn2-pd-ttft (before the decode changes) | g2agx, g2agx2: + R5 + late drafts (90e854f) | r2agx2: + single-program R2, FP32 cut (e996dae; this branch's code with the switch set)
+t6agx2: TTFT mean / p50 / p90 / p95 0.821 / 0.592 / 1.345 / 2.051 s; intvty (full_response) p50 / p90 56.32 / 53.03 tok/s/user; TPOT p50 / p90 17.8 / 18.8 ms; e2el p50 / p90 6.43 / 41.02 s; output 462.0 tok/s; per GPU total 1884 / output 14.44 tok/s
+g2agx: TTFT mean / p50 / p90 / p95 0.831 / 0.596 / 1.497 / 2.158 s; intvty (full_response) p50 / p90 59.24 / 55.90 tok/s/user; TPOT p50 / p90 16.9 / 17.9 ms; e2el p50 / p90 6.09 / 39.27 s; output 469.9 tok/s; per GPU total 1938 / output 14.68 tok/s
+g2agx2: TTFT mean / p50 / p90 / p95 0.811 / 0.590 / 1.385 / 2.016 s; intvty (full_response) p50 / p90 59.26 / 55.76 tok/s/user; TPOT p50 / p90 16.9 / 17.9 ms; e2el p50 / p90 6.09 / 39.32 s; output 469.1 tok/s; per GPU total 1934 / output 14.66 tok/s
+r2agx2: TTFT mean / p50 / p90 / p95 0.836 / 0.596 / 1.490 / 2.277 s; intvty (full_response) p50 / p90 64.28 / 60.71 tok/s/user; TPOT p50 / p90 15.5 / 16.5 ms; e2el p50 / p90 5.83 / 37.18 s; output 478.6 tok/s; per GPU total 2008 / output 14.96 tok/s
+# decode GK step (decode log, 64-step window means) mean / p50 / p90 ms: t6agx2 56.65 / 57.1 / 59.2, g2agx 53.76 / 54.0 / 56.1, g2agx2 53.76 / 54.1 / 56.2, r2agx2 50.24 / 50.4 / 51.2
+# all four VALID, 0 stalls, 0 errors

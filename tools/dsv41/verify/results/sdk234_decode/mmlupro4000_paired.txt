@@ -1,0 +1,10 @@
+# MMLU-Pro diagnostic set of 4,000 (the 1,000 standard + 3,000 further TIGER-Lab MMLU-Pro test questions, seed 1, disjoint,
+# same format); a diagnostic, not an acceptance number. Same install, same day; greedy, 16 concurrent.
+# A = R2 off (scan), B = R2 on (DSV41_IDX_CAND_COMPACT=1, FP32 cut); A1old / A2old = R2 off on the previous install (same scan code)
+A 85.40   B 85.62   A1old 85.25   A2old 85.33
+pair           right->wrong  wrong->right  diff (points) [95 % CI, paired]  McNemar exact p
+A -> B         72            81            +0.22 [-0.38, +0.83]             0.52
+A -> A1old     12             6            -0.15 [-0.36, +0.06]             0.24
+A -> A2old      8             5            -0.07 [-0.25, +0.10]             0.58
+A1old -> A2old 10            13            +0.07 [-0.16, +0.31]             0.68
+# verdict (rule: within +-0.5 point and not significant): accepted

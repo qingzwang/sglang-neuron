@@ -1,0 +1,9 @@
+# decode GK step (ms, mean) by the longest active context of the step, AgentX c16 (logging-only decode stamps, rank 0;
+# the step includes the residual drafts read of the late drafts, ~1.8 ms)
+longest context   g2agx (R5 + late drafts)   r2agx2 (+ R2)   change
+< 128K            48.9 (1,092 steps)         48.4 (1,393)    -0.5
+128-256K          50.1 (14,783)              48.9 (16,467)   -1.2
+256-512K          53.4 (13,853)              50.1 (14,811)   -3.3
+512K-1M           55.6 (34,016)              50.9 (35,425)   -4.7
+# loop period / GK step / outside the step: g2agx 56.79 / 53.74 / 3.05 ms, r2agx2 53.21 / 50.22 / 2.99 ms
+# before the late drafts (two-call, GSM8K traffic): drafts wait 3.57 ms inside the step; with them 1.22-1.82 ms left
