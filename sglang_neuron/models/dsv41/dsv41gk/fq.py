@@ -272,3 +272,23 @@ def fq_fp8_block_wide(x: nl.NkiTensor, P: int, block: int = 32, out_dtype=nl.bfl
     nisa.dma_copy(dst=db.ap(pattern=[[dp, R], [1, D]], offset=do), src=hq.ap(pattern=[[D, R], [1, D]], offset=0),
                   dge_mode=nisa.dge_mode.none)
     return o
+
+
+def fq_fp4_block_wide(x: nl.NkiTensor, P: int, block: int, e4m3_scale: bool, out_dtype=nl.bfloat16):
+    """fq_fp4_block of a few-row tile x [R, D] on P partitions (as fq_fp8_block_wide: each row spread over P / R
+    partitions of F = R D / P contiguous columns = whole blocks, through a private-HBM bounce; the same per-block ops;
+    bit-identical because a block never straddles partitions)."""
+    R, D = x.shape
+    F = R * D // P
+    if R * D % P or D % F or F % block:
+        return fq_fp4_block(x, block, e4m3_scale, out_dtype)
+    hb = nl.ndarray((R, D), dtype=x.dtype, buffer=nl.private_hbm)
+    nisa.dma_copy(dst=hb, src=x, dge_mode=nisa.dge_mode.none)
+    y = _sb((P, F), x.dtype)
+    nisa.dma_copy(dst=y, src=hb.ap(pattern=[[F, P], [1, F]], offset=0), dge_mode=nisa.dge_mode.none)
+    q = fq_fp4_block(y, block, e4m3_scale, out_dtype)
+    hq = nl.ndarray((P, F), dtype=out_dtype, buffer=nl.private_hbm)
+    nisa.dma_copy(dst=hq, src=q, dge_mode=nisa.dge_mode.none)
+    o = _sb((R, D), out_dtype)
+    nisa.dma_copy(dst=o, src=hq.ap(pattern=[[D, R], [1, D]], offset=0), dge_mode=nisa.dge_mode.none)
+    return o

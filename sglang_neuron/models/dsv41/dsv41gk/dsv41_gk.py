@@ -46,6 +46,73 @@ DSPARK_TARGETS = (37, 38, 39)
 RATIOS = [0, 0] + [2] * 18 + [1] * 20
 _PIPE_ATTN = 10
 _PIPE_MLP = 11
+_PIPE_ROWS = 31
+# DSV41_MHC_ROWSPLIT (default 1; gate 12-12: token-identical; 0 = both rows on both programs): the residual streams are row-split across the LNC2 pair (program p keeps row p's full
+# streams, T = 1): every mHC op (mixes, Sinkhorn, combine, post) runs on one row instead of both rows on both
+# programs. Row-independent arithmetic: bit-identical. Sublayer inputs are published as whole own rows; deltas load
+# the own row; engram (both rows) swaps the streams over one sendrecv and back.
+_ROWSPLIT = __import__("os").environ.get("DSV41_MHC_ROWSPLIT", "1") == "1"
+
+
+def _own_row(tile):
+    """[P, T, H1] tile -> this program's row [P, 1, H1] (a copy)."""
+    _, _, h1 = tile.shape
+    t = nl.ndarray((P_MAX, 1, h1), dtype=tile.dtype, buffer=nl.sbuf)
+    nisa.tensor_copy(dst=t.reshape((P_MAX, h1)), src=tile[0:P_MAX, nl.program_id(0), 0:h1])
+    return t
+
+
+def _full_rows(tiles):
+    """Own-row stream tiles [P, 1, H1] -> both rows [P, 2, H1] on both programs (one sendrecv of all streams)."""
+    prg = nl.program_id(0)
+    n = len(tiles)
+    _, _, h1 = tiles[0].shape
+    snd = nl.ndarray((P_MAX, n, h1), dtype=tiles[0].dtype, buffer=nl.sbuf)
+    for s_ in range(n):
+        nisa.tensor_copy(dst=snd[0:P_MAX, s_, 0:h1], src=tiles[s_].reshape((P_MAX, h1)))
+    both = nl.ndarray((P_MAX, 2, n, h1), dtype=tiles[0].dtype, buffer=nl.sbuf)
+    nisa.tensor_copy(dst=both[0:P_MAX, prg, 0:n, 0:h1], src=snd)
+    nisa.sendrecv(src=snd, dst=both[0:P_MAX, 1 - prg, 0:n, 0:h1], send_to_rank=1 - prg, recv_from_rank=1 - prg,
+                  pipe_id=_PIPE_ROWS)
+    out = []
+    for s_ in range(n):
+        t = nl.ndarray((P_MAX, 2, h1), dtype=tiles[0].dtype, buffer=nl.sbuf)
+        nisa.tensor_copy(dst=t, src=both[0:P_MAX, 0:2, s_, 0:h1])
+        out.append(t)
+    return out
+
+
+def _publish_own_row(rows_hbm, tile):
+    """Own-row tile [P, 1, H1] -> row program_id of HBM rows [T, H] (all columns)."""
+    _, _, h1 = tile.shape
+    H = P_MAX * h1
+    nisa.dma_copy(dst=rows_hbm.ap(pattern=[[h1, P_MAX], [H, 1], [1, h1]], offset=nl.program_id(0) * H), src=tile)
+
+
+def _publish(rows_hbm, tile):
+    if _ROWSPLIT:
+        _publish_own_row(rows_hbm, tile)
+    else:
+        _publish_lane_half(rows_hbm, tile)
+
+
+def _publish_rows_rs(tile, name):
+    if not _ROWSPLIT:
+        return _publish_rows(tile, name)
+    _, _, h1 = tile.shape
+    out = nl.ndarray((T_SHARD, P_MAX * h1), dtype=tile.dtype, buffer=nl.shared_hbm, name=unique_name(name))
+    _publish_own_row(out, tile)
+    return out
+
+
+def _load_delta(rows_hbm):
+    if not _ROWSPLIT:
+        return load_residual(rows_hbm)
+    _, H = rows_hbm.shape
+    h1 = H // P_MAX
+    t = nl.ndarray((P_MAX, 1, h1), dtype=rows_hbm.dtype, buffer=nl.sbuf)
+    nisa.dma_copy(dst=t, src=rows_hbm.ap(pattern=[[h1, P_MAX], [H, 1], [1, h1]], offset=nl.program_id(0) * H))
+    return t
 
 
 def _latest(seq, L):
@@ -125,11 +192,14 @@ def dsv41_decode_giga_kernel_trn2(
         emb_rows, eng_ids = engram_device(eng_win, eng_limb0, eng_limb1, eng_cc, eng_pc, eng_oc, eng_ic, eng_sfirst,
                                     eng_sheld, eng_wt0, eng_st0, eng_wt1, eng_st1, ep_group)
     x0 = load_lane_residual_lnc2(x_shard, _PIPE_ATTN)
+    if _ROWSPLIT:
+        x0 = _own_row(x0)
+    TR = 1 if _ROWSPLIT else T_SHARD  # rows of the stream tiles on this program
     tiles = [x0] * HC
     # initial pre mix: one-hot on stream 0 (make_identity_pre_mix)
-    pre_prev = nl.ndarray((P_MAX, T_SHARD, HC), dtype=nl.float32, buffer=nl.sbuf)
+    pre_prev = nl.ndarray((P_MAX, TR, HC), dtype=nl.float32, buffer=nl.sbuf)
     nisa.memset(dst=pre_prev, value=0.0)
-    nisa.memset(dst=pre_prev[0:P_MAX, 0:T_SHARD, 0:1], value=1.0)
+    nisa.memset(dst=pre_prev[0:P_MAX, 0:TR, 0:1], value=1.0)
 
     state_r2 = io_state  # [3, 8, 1024] fp32
     # debug trace: per layer, [attn-sublayer out, block out] mean over the streams, this rank's rows
@@ -171,17 +241,21 @@ def dsv41_decode_giga_kernel_trn2(
         # ---- engram
         if L in ENGRAM:
             e = ENGRAM.index(L)
+            if _ROWSPLIT:
+                tiles = _full_rows(tiles)
             kv = engram.engram(tiles, emb_rows[e], eng_wkv[e], eng_qkw[e], chip_group, eps)
             tiles = engram.engram_apply(tiles, kv, 2 * q_in_chip, eng_qkw[e], eps)
+            if _ROWSPLIT:
+                tiles = [_own_row(t_) for t_ in tiles]
         if L in DSPARK_TARGETS:
-            _publish_lane_half(main_hidden[DSPARK_TARGETS.index(L)], mhc.mean_streams(mhc.streams_fp32(tiles), nl.bfloat16))
+            _publish(main_hidden[DSPARK_TARGETS.index(L)], mhc.mean_streams(mhc.streams_fp32(tiles), nl.bfloat16))
         # ---- attention sublayer
         # perf: the sublayer input needs only the streams and the lagged pre; the mixer (mixes + Sinkhorn) is emitted
         # after the attention, where it fills the attention-out collective wait (same ops, bit-identical)
         wa = mhc.load_mixer_weights(hc_attn_fn[L], hc_attn_aff[L], HC, H // P_MAX)
         sf = mhc.streams_fp32(tiles)
         x_tile = mhc.combine(sf, pre_prev, nl.bfloat16)
-        x_rows = _publish_rows(x_tile, f"attn_in_L{L}")
+        x_rows = _publish_rows_rs(x_tile, f"attn_in_L{L}")
         nisa.core_barrier(data=x_rows, cores=(0, 1))
         _fl = __import__("os").environ.get("DSV41_ATTN_FP8_LAYERS")
         _in = _fl is None or int(_fl.split("-")[0]) <= L <= int(_fl.split("-")[1])
@@ -263,16 +337,18 @@ def dsv41_decode_giga_kernel_trn2(
         if cfg["kv_source"] and ratio == 2 and prg == 0:
             nisa.dma_copy(dst=state_r2[(2, 8, 14).index(L)], src=fr["state"])
         apre, apost, acomb = bg_a.finish()
-        delta = load_residual(out_rows)  # perf: out_rows is core-barriered, both halves readable
+        delta = _load_delta(out_rows)  # perf: out_rows is core-barriered, both halves readable
         tiles = mhc.post(sf, apost, acomb, delta)
         if debug_trace:
-            _publish_lane_half(trace[L, 0], mhc.mean_streams(mhc.streams_fp32(tiles), nl.bfloat16))
+            _publish(trace[L, 0], mhc.mean_streams(mhc.streams_fp32(tiles), nl.bfloat16))
         # ---- FFN (MoE) sublayer
         wf = mhc.load_mixer_weights(hc_ffn_fn[L], hc_ffn_aff[L], HC, H // P_MAX)
         sf2 = mhc.streams_fp32(tiles)
         bg_f = mhc.Background(mhc.mixer_gen(sf2, wf, eps, hc_eps, sinkhorn_iters))
         x2 = mhc.combine(sf2, apre, nl.bfloat16)
-        x2_rows = _publish_rows(x2, f"mlp_in_L{L}")
+        x2_rows = _publish_rows_rs(x2, f"mlp_in_L{L}")
+        if _ROWSPLIT:  # the MoE reads its own column half of both rows: half of it was written by the peer
+            nisa.core_barrier(data=x2_rows, cores=(0, 1))
         mlp_out = dsv41_moe_decode_layer(publish_affinities=debug_route,
             x_shard=x2_rows, gamma=gamma_all[L], router_weights=router_w_all[L], router_bias=router_b_all[L],
             routed_gate_up_weights=rgu_w_all.view(nl.float8_e4m3)[L], routed_gate_up_weights_scale=rgu_s_all[L],
@@ -290,10 +366,10 @@ def dsv41_decode_giga_kernel_trn2(
                 nisa.dma_copy(dst=ra, src=aff_l)
                 nisa.dma_copy(dst=dbg_route[L], src=ra)
         fpre, fpost, fcomb = bg_f.finish()  # perf: the FFN mixer is emitted into the MoE ReduceScatter wait
-        delta2 = load_residual(mlp_out)
+        delta2 = _load_delta(mlp_out)
         tiles = mhc.post(sf2, fpost, fcomb, delta2)
         if debug_trace:
-            _publish_lane_half(trace[L, 1], mhc.mean_streams(mhc.streams_fp32(tiles), nl.bfloat16))
+            _publish(trace[L, 1], mhc.mean_streams(mhc.streams_fp32(tiles), nl.bfloat16))
         pre_prev = fpre
     nisa.core_barrier(data=state_r2, cores=(0, 1))
     if debug_trace:
@@ -302,7 +378,7 @@ def dsv41_decode_giga_kernel_trn2(
     # ---- head
     hx = mhc.combine(mhc.streams_fp32(tiles), pre_prev, nl.bfloat16)
     out = nl.ndarray((T_SHARD, H), dtype=nl.bfloat16, buffer=nl.shared_hbm, name="dsv41_head_in")
-    _publish_lane_half(out, hx)
+    _publish(out, hx)
     nisa.core_barrier(data=out, cores=(0, 1))
     rows = _gather_head_rows(out, vocab_group, T_SHARD, H)
     res = dsv41_head_tail(hidden_states=rows, gamma=norm_w, lm_head_weight_t=lm_head_t,
