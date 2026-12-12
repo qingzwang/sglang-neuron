@@ -1,0 +1,4 @@
+# AgentX c16, 1 h, acceptance length 3.51, run t6agx2 (ac65614: + radix checkpoint after the forward, host record posted; agentx/agx_ix.py summary)
+TTFT mean / p50 / p90 / p95 0.821 / 0.592 / 1.345 / 2.051 s; intvty (full_response) p50 / p90 56.32 / 53.03 tok/s/user; TPOT p50 / p90 17.8 / 18.8 ms; e2el p50 / p90 6.43 / 41.02 s; output 462.0 tok/s; per GPU total 1884 / output 14.44 tok/s
+requests 1868 (profiled 1691, warm-up dropped 177), errors 0; prefill 1,877 requests / 2,352 engine calls, 0 stalls; decode GK step mean 56.65 ms
+# logging-only stamps were applied for this hour (not part of the branch); a first attempt (t6agx) died in warm-up from a bug in those stamps

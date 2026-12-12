@@ -435,13 +435,15 @@ command service delivered late.
 
 ### PD pair: TTFT changes (branch `dsv41-trn2-pd-ttft`, SDK 2.34)
 
-Three server-side changes on top of the cleanup branch, each behind a switch that restores the previous behaviour:
+Five server-side changes on top of the cleanup branch, each behind a switch that restores the previous behaviour:
 
 | change | where | switch (default) |
 |---|---|---|
 | a forward's final calls (cached finals, batched pairs) run before its chunk continuation | `dsv41serve/prefill_host_cp.py` `extend` / `_call_order` | `DSV41_PF_FINALS_FIRST` (`1`; `0` = SGLang's batch order) |
 | the HTTP server's `/metrics` exposition is built in a worker thread, not on its event loop | `sglang_neuron/sglang_patches/metrics_off_loop.py` | `SGLANG_NEURON_METRICS_ON_LOOP` (unset; `1` = upstream's route), `SGLANG_NEURON_METRICS_CACHE_S` (`1.0`) |
 | a final's KV send is queued right after its own engine call, not after the whole forward | `dsv41serve/early_send.py`, called from `prefill_host_cp._final_done` | `DSV41_PF_EARLY_SEND` (`1`; `0` = SGLang's send in `process_batch_result_disagg_prefill`) |
+| an early-sent final's radix-cache checkpoint runs after the forward (where SGLang runs it), not before its send | `dsv41serve/early_send.py` | `DSV41_PF_LATE_CHECKPOINT` (`1`; `0` = checkpoint before the send) |
+| prefill rank 0's host record (carry, meta) to decode rank 0 is posted and waited for with the room's cache writes | `dsv41serve/xfer_p3.py` `push_room`, `handoff._send_device` | `DSV41_XFER_RECORD_POSTED` (`1`; `0` = each record write waited for in turn) |
 
 The first is a pure reorder of one forward's calls, the same on every rank, so no output can change. Upstream's `/metrics`
 builds the whole multi-process exposition (about 3.5 MB, 20K series, 0.35-1 s) synchronously inside its coroutine,
@@ -516,9 +518,40 @@ joined. A failed final (no token) returns before the early send. The plugin neve
 Accuracy from this install through the pair: GSM8K 96.89, MMLU-Pro 85.10. The cleanup branch scored 97.04 / 85.60, and
 earlier pair runs range 96.66-97.04 / 84.5-85.7. The 16 probe texts are identical to the earlier SDK 2.34 runs.
 
-What is left of the hand-off: the decode checks for landed transfers once per decode step, which adds about 38 ms
-(p50) to every request. In the longest rooms the posting itself adds time (first -> last post, including rank 0's
-synchronous host-record writes, mean 170 ms in the slowest 10 % of rooms). Neither is changed on this branch.
+**Checkpoint after the forward, host record posted (`t6agx2`).** The after-final cost listed above is SGLang's
+`checkpoint_disagg_prefill`, the radix-tree insert and match over the request's whole token sequence: p50 7.7 / p90 47 /
+max 691 ms (P 690K), measured; the send itself takes 0.3 ms. It cannot move to another thread (it changes the tree that
+every new request is matched against), so the early-sent final now sends first and is checkpointed after the forward,
+where SGLang always did it. The host-record change only moves waits: the same writes of the same bytes. It brought no
+measurable gain (first -> last post p50 / p90 6.4 / 18.1 ms against 6.4 / 18.8), because the record was never what the
+posting cost.
+
+| | `t6agx2` (+ late checkpoint, record posted) | `t5agx` (early send) |
+|---|---|---|
+| TTFT mean / p50 / p90 / p95 | 0.821 / 0.592 / 1.345 / 2.051 s | 0.827 / 0.604 / 1.381 / 2.164 s |
+| full-response interactivity p50 / p90 | 56.32 / 53.03 tok/s/user | 56.31 / 52.84 |
+| TPOT p50 / p90 | 17.8 / 18.8 ms | 17.8 / 18.9 ms |
+| output throughput | 462.0 tok/s | 461.7 tok/s |
+| decode step (GK) mean | 56.65 ms | 56.65 ms |
+| hand-off total p50 / p90 | 67 / 180 ms | 69 / 238 ms |
+| gap from a final's call end to the next call of its forward p50 / p90 / max | 3.8 / 5.4 / 8 ms | 12.7 / 171 / 540 ms |
+| second final of a pair: call end -> registered p50 / p90 / max | 8.7 / 9.2 / 10 ms | 16 / 103 / 640 ms |
+
+Both hours: 0 stalls, 0 errors, every room sent once, and rank 0's bytes per room identical to t4agx and t5agx for every
+request shape they share. GSM8K 96.89, MMLU-Pro 85.40 from this install; the 16 probe texts are identical.
+
+What got slower in `t6agx2`: short chunk calls (under 16K tokens) went to p50 40 ms (34 in t5agx, 22 before the early
+send). Each of them now runs while a room's transfer is in progress on rank 0, and in t4agx the few that overlapped a
+transfer took 34 ms, against 21 ms for the rest. Rooms over 40 MiB take p50 206 ms to transfer when their transfer
+overlaps a checkpoint, against 63 ms when it does not (62 of 123 rooms). Both checkpoint and transfer worker are host
+Python in the same process. Long cached requests: engine time p50 / p90 531 / 1,196 ms (+1 %), and client TTFT p50
+789 ms (771 in t5agx), though p90 fell from 1,946 to 1,789 ms.
+
+What is left of the hand-off: the decode sees a landed transfer at the start of its next step, 39 / 68 ms after the
+writes are done. Polling more often cannot shorten that. A request can only start at a step boundary, because the GK
+step is one device call over all slots, and that boundary is where the poll already runs. The delay is spread evenly
+over one step (56.6 ms). Streaming the first token before admission would put output out before the KV is admitted. So
+this branch leaves it as it is.
 
 ### PD pair: the releases
 
@@ -763,8 +796,8 @@ of the finals unaffected (final call p50 0.280 s).
 - TTFT is not dominated by tokenisation. Rendering and tokenising a ~100K-token conversation takes ~70 ms
   (deepseek-recipe, about 0.6-1 ms per 1K tokens). Measured per request on the pair with both TTFT changes, the
   remaining non-engine time is:
-  - the KV hand-off to the decode: final call end -> on the decode, p50 72 / p90 562 ms (with the early KV send,
-    p50 69 / p90 238 ms; about 38 ms of the p50 is the decode checking for landed transfers once per step);
+  - the KV hand-off to the decode: final call end -> on the decode, p50 72 / p90 562 ms (with the early KV send and the late checkpoint,
+    p50 67 / p90 180 ms; about 39 ms of the p50 is the decode seeing landed transfers at its next step);
   - the decode pre-allocation round trip (bootstrap): p50 42 / p90 112 ms;
   - queueing behind other requests' engine calls: p50 64 / p90 394 ms.
 - A restart costs ~8-12 min of warm-up (prefill 495 s with every program cached); a first start from empty compile

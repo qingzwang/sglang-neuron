@@ -1,0 +1,18 @@
+# KV hand-off and the prefill scheduler around a final, ms p50 / p90 (logging-only stamps), t5agx (ff7df40) vs t6agx2 (ac65614)
+piece                                              t5agx             t6agx2
+registered -> transfer worker pickup               11.2 / 66         7.6 / 22
+pickup -> first post                               3.5 / 5.9         3.8 / 13.0
+first -> last post                                 6.4 / 18.8        6.4 / 18.1
+last post -> writes done                           0.5 / 4.0         0.5 / 10.9
+writes done -> decode sees Success                 38.4 / 67         38.9 / 68
+total: final call end -> on the decode             69 / 238          67 / 180   (mean 117 -> 100)
+gap from a final's call end to the next call       12.7 / 171 (max 540)   3.8 / 5.4 (max 8)     (t4agx 2.2 / 3.9)
+second final of a pair: call end -> registered     16 / 103 (max 640)     8.7 / 9.2 (max 10)    (t4agx 8.0 / 8.4)
+send_kv_chunk on the scheduler thread              -                 0.29 / 0.37 (max 1.1)
+radix checkpoint (after the forward)               -                 7.7 / 47 (max 691 at P 690K)
+rooms: 1,873 sent once each; rank-0 bytes per (P, R) identical to t4agx (581 shapes) and t5agx (330)
+# slower in t6agx2
+short chunk calls (n < 16K)                        p50 34 (t4agx 22)  p50 40; all overlap a transfer on rank 0
+rooms > 40 MiB, pickup -> writes done              p50 63 without / 206 with an overlapping checkpoint (62 of 123 rooms)
+long cached requests: engine p50 / p90 527 / 1,182 -> 531 / 1,196 ms; client TTFT p50 771 -> 789, p90 1,946 -> 1,789 ms
+decode GK step mean 56.65 ms in both hours

@@ -1,0 +1,3 @@
+# GSM8K / MMLU-Pro through the PD pair, install of ac65614 (pair t6r1); 16 probes text-identical to s234a / c2 / t1 / t2 / t5
+gsm8k    n 1319 accuracy 0.9689 no_answer 0.0   truncated 0.0008 mean_completion_tokens 209.0
+mmlupro  n 1000 accuracy 0.8540 no_answer 0.003 truncated 0.003  mean_completion_tokens 332.6
