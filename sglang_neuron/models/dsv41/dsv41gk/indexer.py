@@ -84,6 +84,12 @@ _USER_NCAP = int(__import__("os").environ.get("DSV41_IDX_USER_NCAP", "0"))
 # costs one tile anyway. Needs the 1M-capacity lane layout (a lane's share of a row's candidates = 2,048 keys = the
 # merge's per-lane candidate count); other capacities keep the scan.
 CAND_COMPACT = False
+# DSV41_IDX_CAND_FP32=1: the candidate path's top-512 cut on the FP32 head sums instead of their bf16 rounding (the
+# scan must round: it ranks with nisa.topk, bf16 only, over the whole context; the candidate path has 16,384 scores a
+# row). The lanes all-gather FP32 scores, idx_exact.exact_topk takes the exact top-512 of the union (ties, now rare,
+# to the lowest position) and the merge ranks its 0/1 selection. Default 1 (0: the bf16 cut of the first version);
+# it only matters in the candidate variant, which DSV41_IDX_CAND_COMPACT (default 0) enables.
+_CAND_FP32 = __import__("os").environ.get("DSV41_IDX_CAND_FP32", "1") == "1"
 _QWIDE = __import__("os").environ.get("DSV41_IDX_QWIDE", "1") == "1"  # default on (gate 12-12: token-identical)
 _HW_ROWS = [None]  # trace-time handle: head_weights' stacked row weights [128, 8] bf16 SBUF (CAND_COMPACT)
 
@@ -669,14 +675,27 @@ def idx_select_cand(q_t, idxk_cache, lens, lane: int, cand, KL: int, chip_group:
     k_cols = NB * CAND_BS
     rawsb = _sb((P_MAX, k_cols))
     nisa.dma_copy(dst=rawsb, src=raws, **_DMA)
-    nisa.tensor_tensor(dst=lvs, data1=mneg, data2=rawsb, op=nl.add)  # the scan's single bf16 rounding of mask + score
-    lv = nl.ndarray((P_MAX, k_cols), dtype=nl.bfloat16, buffer=nl.private_hbm)
+    if _CAND_FP32:
+        lvs = _sb((P_MAX, k_cols))  # mask + score kept in FP32 (-BIG + score is exactly -BIG)
+    nisa.tensor_tensor(dst=lvs, data1=mneg, data2=rawsb, op=nl.add)  # bf16: the scan's single rounding of mask + score
+    lv = nl.ndarray((P_MAX, k_cols), dtype=nl.float32 if _CAND_FP32 else nl.bfloat16, buffer=nl.private_hbm)
     lp = nl.ndarray((P_MAX, k_cols), dtype=nl.int32, buffer=nl.private_hbm)
     nisa.dma_copy(dst=lv, src=lvs)
     nisa.dma_copy(dst=lp, src=pout)
     lv, lp = lv.reshape((ROWS, SNAKE_PARTITIONS, k_cols)), lp.reshape((ROWS, SNAKE_PARTITIONS, k_cols))
     NCH = max(1, KL // TOPK_SEL_MAX)
-    cv, cp = _gather_lane_candidates(lv, lp, NCH * TOPK, chip_group, slots=NCH, bound=8 * KL)
+    cv, cp = _gather_lane_candidates(lv, lp, NCH * TOPK, chip_group, slots=NCH, f32=_CAND_FP32, bound=8 * KL)
+    if _CAND_FP32:  # the exact FP32 top-512 of the row's 16,384 candidates -> the merge's ranking values (1 / 0.5 / -1)
+        F = cv.shape[1] // SNAKE_PARTITIONS
+        v = _sb((P_MAX, F))
+        nisa.dma_copy(dst=v, src=cv.reshape((P_MAX, F)))
+        pi = _sb((P_MAX, F), nl.int32)
+        nisa.dma_copy(dst=pi, src=cp.reshape((P_MAX, F)))
+        pf = _sb((P_MAX, F))
+        nisa.tensor_copy(dst=pf, src=pi)
+        selv = idx_exact.exact_topk(v, pf, TOPK, idx_exact.consts())
+        cv = nl.ndarray((ROWS, SNAKE_PARTITIONS * F), dtype=nl.bfloat16, buffer=nl.private_hbm)
+        nisa.dma_copy(dst=cv.reshape((P_MAX, F)), src=selv)
     LAST_DBG.append(dict(lv=lv, lp=lp, cv=cv, cp=cp))
     positions, positions_km = indexer_topk_merge(cv, cp, TOPK, rows_contiguous=True, publish_key_major=True)
     LAST_DBG[-1]["pos"] = positions
