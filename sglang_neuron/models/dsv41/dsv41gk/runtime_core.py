@@ -158,6 +158,17 @@ class DSv41GKCore:
         if self.fused:
             self.engram_device = True
         self._dk_next = None  # the next fused call's drafter inputs (this rank's slot), set at the commit
+        # DSV41_LATE_DRAFTS (two-call, default 1): the drafter call is asynchronous; its drafts are needed only by the
+        # NEXT target call. The step returns right after the drafter launch and the drafts are read (rank-0 canonical
+        # broadcast, then applied to the slots the drafter drafted for) at the next point that needs them: the start of
+        # the next step, or before any admit / release. So SGLang's work between two steps (result processing,
+        # streaming, queue polls, the next batch) runs under the drafter's device time. The same values reach the same
+        # slots: the slot set the drafts apply to is fixed at the drafter launch, and no slot changes before they are
+        # applied. Every rank reaches the same read points (admit / release / step are global decisions). The
+        # broadcast order is unchanged: tokens, drafter launch, drafts, next target launch. 0: drafts read inside the
+        # step (as before).
+        self.late_drafts = bool(dspark) and not self.fused and os.environ.get("DSV41_LATE_DRAFTS", "1") == "1"
+        self._drafts_pending = None
         # platform-sampler rows (top_k / top_p / min_p, Hy4's fallback): DSV41_EMIT_LOGITS=1 builds the GK with its
         # logit shard as an output; for slots admitted with such params rank 0 gathers their rows' full logits and
         # replaces their tokens with filter_sampler({slot: logits [8, V] fp32}) -> {slot: tokens [8]} before the
@@ -380,6 +391,7 @@ class DSv41GKCore:
         Every rank must be given the same arguments."""
         if not 0 <= slot < self.active_slots:
             raise ValueError(f"admit: slot {slot} outside the {self.active_slots} active slots")
+        self.finish_drafts()  # DSV41_LATE_DRAFTS: no slot changes (and no conversion call) with drafts pending
         platform = self.emit_logits and not smp.is_greedy(temperature, top_k) and (
             (top_p is not None and top_p < 1.0) or (top_k is not None and 1 < top_k < smp.TOP_K_ALL) or bool(min_p))
         if not platform:
@@ -782,6 +794,7 @@ class DSv41GKCore:
         return StepOut(tokens=com, accept={s: len(t) - 1 for s, t in com.items()}, timing=list(self.timing))
 
     def release(self, slot: int):
+        self.finish_drafts()  # DSV41_LATE_DRAFTS: no slot changes with drafts pending
         self.slots[slot] = Slot()
         if slot == self.slot_id:
             # fused: the next call's drafter inputs were built at the last commit, for the request being released; an
@@ -809,6 +822,7 @@ class DSv41GKCore:
         _nrt_prof.window(self._prof_steps, sum(1 for s in self.slots if s.active), self.rank)
         if self.fused:
             return self._step_fused(hold)
+        self.finish_drafts()  # DSV41_LATE_DRAFTS: the previous drafter call's drafts, before this step's rows
         hold = frozenset(hold)
         T = [time.time()]
         me = self.slots[self.slot_id]
@@ -1310,16 +1324,32 @@ class DSv41GKCore:
             self._carry_pending = None
             me.carry = cp[0].cpu().numpy()[:, cp[1] - 1:cp[1], :].copy()
         self._fine.append(time.time())  # before the drafts readback
+        # the slots the drafter drafts for (fixed now; with late drafts nothing changes them before they are applied)
+        elig = [si for si, s in enumerate(self.slots) if s.active and not s.pending_prompt and si not in hold]
+        trace = {"dslot": dslot, "pos": me.pos, "kept": kept, "brows": brows, "step": me.step}
+        self._drafts_pending = (douts, elig, trace)
+        if not self.late_drafts:
+            self.finish_drafts()
+        self._fine.append(time.time())
+
+    def finish_drafts(self) -> None:
+        """Read the last drafter call's drafts (rank-0 canonical) and give them to the slots it drafted for; a no-op
+        when none is pending. Called inside the step (DSV41_LATE_DRAFTS=0), else at the start of the next step and
+        before any admit / release (DSV41_LATE_DRAFTS=1)."""
+        p, self._drafts_pending = self._drafts_pending, None
+        if p is None:
+            return
+        douts, elig, tr = p
+        t0 = time.time()
         dr = self._canonical(douts[0].cpu().numpy().astype(np.int64), "drafts")
         self._check_tokens(dr, "drafts")
         self._mark("drafts_read")
-        self._fine.append(time.time())
+        self._drafts_wait_s = getattr(self, "_drafts_wait_s", 0.0) + time.time() - t0
         td = os.environ.get("DSV41_DSPARK_TRACE")
         if td:
             os.makedirs(td, exist_ok=True)
-            torch.save({"logits": douts[2].cpu(), "trace": douts[3].cpu(), "drafts": dr, "dslot": dslot,
-                        "pos": me.pos, "kept": kept, "brows": brows},
-                       f"{td}/d_r{self.rank}_s{me.step}.pt")
-        for si, s in enumerate(self.slots):
-            if s.active and not s.pending_prompt and si not in hold:
-                s.drafts = [int(x) for x in dr[si]]
+            torch.save({"logits": douts[2].cpu(), "trace": douts[3].cpu(), "drafts": dr, "dslot": tr["dslot"],
+                        "pos": tr["pos"], "kept": tr["kept"], "brows": tr["brows"]},
+                       f"{td}/d_r{self.rank}_s{tr['step']}.pt")
+        for si in elig:
+            self.slots[si].drafts = [int(x) for x in dr[si]]
