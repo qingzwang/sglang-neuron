@@ -66,6 +66,25 @@ GATHER_CHECK = __import__("os").environ.get("DSV41_IDX_GATHER_CHECK", "1") == "1
 LAST_BAD = []  # trace-time handles: per lane gather [1, 1] fp32 = positions neither -1 nor in range (this program)
 _GFENCE = __import__("os").environ.get("DSV41_IDX_GFENCE", "0") == "1"
 GATHER_HBM = __import__("os").environ.get("DSV41_IDX_GATHER_HBM", "1") == "1"  # lane gather in HBM (default)
+# DSV41_IDX_LG_STRIDED=1: the HBM lane gather's copies into the merge layout as ONE strided DMA per (rank, half) and
+# tensor (all candidate slots at once) instead of one per slot: 16 DMAs a gather instead of 16 x slots (64 at 1M),
+# the same bytes in the same (slot, lane, column) order -> bit-identical candidates
+_LG_STRIDED = __import__("os").environ.get("DSV41_IDX_LG_STRIDED", "1") == "1"  # default on (gate 12-12: token-identical)
+# TIMING ONLY (wrong selections): DSV41_IDX_USER_NCAP=k caps the candidate-user layers' score loop at k lane tiles
+# (k x 8 x IDX_TILE keys a slot): the bound of what candidate-only scoring could save at a given context
+_USER_NCAP = int(__import__("os").environ.get("DSV41_IDX_USER_NCAP", "0"))
+# DSV41_IDX_CAND_COMPACT=1: the candidate-user layers (24 / 28 / 32 / 36) score ONLY layer 20's candidate keys
+# (2,048 blocks x 8 keys a row) instead of the masked full-length scan: see idx_select_cand. Needs the 1M-capacity
+# lane layout (a lane's share of a row's candidates = 2,048 keys = the merge's existing per-lane candidate count);
+# other capacities keep the scan. Default OFF: the selected set is the scan's up to ties at the cut and the order of the
+# 512 positions, so outputs are not bitwise the scan's; to be enabled after the accuracy evals through the PD pair.
+CAND_COMPACT = __import__("os").environ.get("DSV41_IDX_CAND_COMPACT", "0") == "1"
+_QWIDE = __import__("os").environ.get("DSV41_IDX_QWIDE", "1") == "1"  # default on (gate 12-12: token-identical)
+_HW_ROWS = [None]  # trace-time handle: head_weights' stacked row weights [128, 8] bf16 SBUF (CAND_COMPACT)
+
+
+def _compact_ok(KL: int) -> bool:
+    return CAND_COMPACT and not IDXK_FP8 and not RERANK and max(1, KL // TOPK_SEL_MAX) * TOPK == CAND_BLOCKS * CAND_BS // LANES
 _AG_DBG = __import__("os").environ.get("DSV41_IDX_AG_DBG", "")  # debug / fix arms of the lane gather (sent | dep)
 LAST_DBG = []  # debug (DSV41_IDX_DBG_L2): each idx_select's lane / gathered candidates and merge output
 _KP_OFF = int(__import__("os").environ.get("DSV41_IDX_DBG_KPOFF", "0"))  # debug: keypos iota offset (exact shift)
@@ -134,7 +153,8 @@ def idx_query(qr: nl.NkiTensor, wq_b: nl.NkiTensor, cos_q: nl.NkiTensor, sin_q: 
         nisa.tensor_copy(dst=q[0:ROWS, n * 512:(n + 1) * 512], src=ps)
     q3 = q.reshape((ROWS, IDX_H, IDX_D))
     fq.rope_tail(q3, cos_q, sin_q, RD)
-    qf = fq.fq_fp4_block(q, 32, False)
+    # DSV41_IDX_QWIDE (default 1): the query's FP4 fake-quant on 128 partitions instead of 8 (bit-identical)
+    qf = fq.fq_fp4_block_wide(q, P_MAX, 32, False) if _QWIDE else fq.fq_fp4_block(q, 32, False)
     # feature-major: qt[d, h, t] then regroup to [d, g, (t - 4g) * 32 + h]
     pq = nl.ndarray((P_MAX, IDX_H, ROWS), dtype=nl.bfloat16, buffer=nl.psum)
     for h in range(IDX_H):
@@ -154,6 +174,10 @@ def head_weights(widx: nl.NkiTensor):
     pw = nl.ndarray((P_MAX, ROWS), dtype=nl.bfloat16, buffer=nl.psum)
     for i in range(4):
         nisa.nc_transpose(dst=pw[i * IDX_H:(i + 1) * IDX_H, 0:ROWS], data=ws[0:ROWS, 0:IDX_H])
+    if CAND_COMPACT:  # the stacked row weights for idx_select_cand's per-row block-diagonal stationaries
+        pws = _sb((P_MAX, ROWS), nl.bfloat16)
+        nisa.tensor_copy(dst=pws, src=pw)
+        _HW_ROWS[0] = pws
     out = []
     for g in range(2):
         blk = _sb((P_MAX, 4), nl.bfloat16)
@@ -315,6 +339,18 @@ def _gather_lane_candidates_hbm(vals, pos, cols, vwords, vdt, slot, slots, chip_
     cv = nl.ndarray((P_MAX, slots, LANES, sc), dtype=vdt, buffer=nl.private_hbm)
     cp = nl.ndarray((P_MAX, slots, LANES, sc), dtype=nl.int32, buffer=nl.private_hbm)
     cvw = cv.view(nl.int32) if vdt == nl.bfloat16 else None  # [P, slots, LANES, sc / 2] words
+    if _LG_STRIDED and slots > 1:
+        cvi = cv.view(nl.int32) if vdt == nl.float32 else cvw
+        vw = sc if vdt == nl.float32 else sc // 2  # value words of one (slot, lane) run
+        for r in range(4):
+            for h in range(2):
+                ln = 2 * r + h
+                nisa.dma_copy(dst=cvi.ap(pattern=[[slots * LANES * vw, P_MAX], [LANES * vw, slots], [1, vw]], offset=ln * vw),
+                              src=allc.ap(pattern=[[2 * slot, P_MAX], [vw, slots], [1, vw]], offset=(r * P_MAX * 2 + h) * slot))
+                nisa.dma_copy(dst=cp.ap(pattern=[[slots * LANES * sc, P_MAX], [LANES * sc, slots], [1, sc]], offset=ln * sc),
+                              src=allc.ap(pattern=[[2 * slot, P_MAX], [sc, slots], [1, sc]],
+                                          offset=(r * P_MAX * 2 + h) * slot + vwords))
+        return cv.reshape((ROWS, 16 * LANES * cols)), cp.reshape((ROWS, 16 * LANES * cols))
     for j in range(slots):
         for r in range(4):
             for h in range(2):
@@ -335,7 +371,7 @@ def _log2(x: int) -> int:
     return r
 
 
-def _plan(lens: nl.NkiTensor, W: int, NT: int, fill_min: int = 0):
+def _plan(lens: nl.NkiTensor, W: int, NT: int, fill_min: int = 0, ncap: int = 0):
     """Runtime trip counts from the slot's longest row (lens[7], rows are position-ordered):
     n = clamp(ceil(lens[7] / (8 W)), 1, NT) tiles per lane, flag_v = (2^(v-1) < n <= 2^v) for v = 0 .. log2(NT)
     (exactly one is 1: the select variant), nfill = max(2^ceil(log2 n), fill_min) - n (tiles past n a select reads).
@@ -348,7 +384,8 @@ def _plan(lens: nl.NkiTensor, W: int, NT: int, fill_min: int = 0):
     nisa.tensor_scalar(dst=li, data=li, op0=nl.right_shift, operand0=_log2(8 * W))
     nf = _sb((P_MAX, 1))
     nisa.tensor_copy(dst=nf, src=li)
-    nisa.tensor_scalar(dst=nf, data=nf, op0=nl.maximum, operand0=1.0, op1=nl.minimum, operand1=float(NT))
+    nisa.tensor_scalar(dst=nf, data=nf, op0=nl.maximum, operand0=1.0, op1=nl.minimum,
+                       operand1=float(min(NT, ncap) if ncap else NT))
     ni = _sb((1, 1), nl.int32)
     nisa.tensor_copy(dst=ni, src=nf[0:1, 0:1])
     n = nisa.scalar_load(ni)
@@ -493,6 +530,154 @@ def _exact_union(cv, cp, k: int, sc: int, xc):
     return out
 
 
+def idx_select_cand(q_t, idxk_cache, lens, lane: int, cand, KL: int, chip_group: ReplicaGroup):
+    """Candidate-only selection of a candidate-user layer (DSV41_IDX_CAND_COMPACT).
+
+    sel [8, 16, 128] int32 private HBM = layer 20's 2,048 candidate block ids of every row (global, -1 none; the same
+    on every lane). A row's candidate keys are its blocks' 8 keys each: 16,384 keys. Lane l scores the blocks in
+    columns [16 l, 16 l + 16) of each of the row's 16 merge partitions: 256 blocks = 2,048 keys a row and lane, a
+    fixed, balanced share whatever the context length (every lane holds the whole key cache, so a key need not be
+    scored by the lane that owns its tile). No runtime loop, no lane score buffer, no local top-k: the 2,048 scores
+    and positions of a row ARE the lane's candidates (the count the merge already takes from a lane at this
+    capacity), so the lane gather and the merge are the scan path's own.
+
+    Per row t (its 32 heads = columns 32 (t % 4) .. of q_t's token group): one batched indirect gather of the 2,048
+    key rows (key-major [128, 16, 128]: partition p' = 8 b + j holds key j of block (b, column c')), 16 PE transposes
+    to K^T, then per 4 key tiles: 4 column-tiled q.k matmuls (the row's heads on PE columns 32 i, key tile i) ->
+    relu -> one head-sum against the row's block-diagonal weights -> [4 key tiles, 128 keys] on 4 partitions, added
+    to the mask (-BIG for a key at or past the row's length or of a missing block) straight into the lane's
+    candidate tile [16 t + key tile, 128]. Scores are the scan's values for these keys (same q.k contraction, same
+    relu / head sum, same single bf16 rounding); keys outside the candidates would be -BIG in the scan as well, so
+    the merged top-512 is the same SET; only ties at the cut and the order of the result can differ.
+
+    Returns (positions [8, 16, 32] int32 private HBM, positions_km [128, 8, 4] int32)."""
+    assert _HW_ROWS[0] is not None and idxk_cache.dtype == nl.bfloat16
+    sel, selrep = cand
+    NB = CAND_BLOCKS // LANES // SNAKE_PARTITIONS  # 16 block columns of a merge partition for this lane
+    NKT = SNAKE_PARTITIONS  # 16 key tiles of 128 keys a row
+    # this lane's blocks of every row: bl[16 t + q, c] = sel[t, q, 16 lane + c]
+    bl = _sb((P_MAX, NB), nl.int32)
+    nisa.dma_copy(dst=bl, src=sel.reshape((P_MAX, CAND_BLOCKS // SNAKE_PARTITIONS))[0:P_MAX, NB * lane:NB * (lane + 1)], **_DMA)
+    validi = _sb((P_MAX, NB), nl.int32)
+    nisa.tensor_scalar(dst=validi, data=bl, op0=nl.greater_equal, operand0=0)
+    validf = _sb((P_MAX, NB))
+    nisa.tensor_copy(dst=validf, src=validi)
+    b8 = _sb((P_MAX, NB), nl.int32)  # first key of the block (0 for a missing one)
+    nisa.tensor_scalar(dst=b8, data=bl, op0=nl.maximum, operand0=0)
+    nisa.tensor_scalar(dst=b8, data=b8, op0=nl.left_shift, operand0=3)
+    # positions in the candidate layout: pos[16 t + q, 8 c + j] = 8 block + j
+    j8 = _sb((P_MAX, NB * CAND_BS), nl.int32)
+    nisa.iota(dst=j8, pattern=[[1, NB * CAND_BS]], offset=0, channel_multiplier=0)
+    nisa.tensor_scalar(dst=j8, data=j8, op0=nl.bitwise_and, operand0=CAND_BS - 1)
+    pos = _sb((P_MAX, NB * CAND_BS), nl.int32)
+    nisa.tensor_tensor(dst=pos.reshape((P_MAX, NB, CAND_BS)), data1=j8.reshape((P_MAX, NB, CAND_BS)),
+                       data2=b8.reshape((P_MAX, NB, 1)).broadcast(2, CAND_BS), op=nl.bitwise_or)
+    posf = _sb((P_MAX, NB * CAND_BS))
+    nisa.tensor_copy(dst=posf, src=pos)
+    lenp = _sb((P_MAX, 1))  # the row's visible keys on its 16 partitions
+    for t in range(ROWS):  # (an HBM pattern's outer dimension must match the destination's partitions)
+        nisa.dma_copy(dst=lenp[SNAKE_PARTITIONS * t:SNAKE_PARTITIONS * (t + 1), 0:1],
+                      src=lens.ap(pattern=[[0, SNAKE_PARTITIONS], [1, 1]], offset=t), **_DMA)
+    live = _sb((P_MAX, NB * CAND_BS))
+    nisa.tensor_scalar(dst=live, data=posf, op0=nl.less, operand0=lenp)
+    nisa.tensor_tensor(dst=live.reshape((P_MAX, NB, CAND_BS)), data1=live.reshape((P_MAX, NB, CAND_BS)),
+                       data2=validf.reshape((P_MAX, NB, 1)).broadcast(2, CAND_BS), op=nl.multiply)
+    mneg = _sb((P_MAX, NB * CAND_BS))  # 0 live, -BIG dead
+    nisa.tensor_scalar(dst=mneg, data=live, op0=nl.subtract, operand0=1.0, op1=nl.multiply, operand1=BIG)
+    livei = _sb((P_MAX, NB * CAND_BS), nl.int32)
+    nisa.tensor_copy(dst=livei, src=live)
+    pout = _sb((P_MAX, NB * CAND_BS), nl.int32)  # (pos + 1) * live - 1: -1 for a dead candidate
+    nisa.tensor_scalar(dst=pout, data=pos, op0=nl.add, operand0=1)
+    nisa.tensor_tensor(dst=pout, data1=pout, data2=livei, op=nl.multiply)
+    nisa.tensor_scalar(dst=pout, data=pout, op0=nl.subtract, operand0=1)
+    # gather offsets. The gather flattens its offset tile column-major and fills the destination row-major per
+    # partition, so key (p' = 8 b + j, c') of row t is read through offs[16 j + c', b] = 8 block(q = c', col = b) + j:
+    # the row's [16 q, 16 col] block tile replicated on the 8 partition groups j, plus j
+    # (selrep [8 t, 8 j, 16 q, 128] = sel replicated on the 8 groups j, written once by layer 20: one DMA brings
+    # every row's [128 = 16 j + q, 16] block tile on chip)
+    jp = _sb((P_MAX, ROWS * NB), nl.int32)
+    nisa.iota(dst=jp, pattern=[[0, ROWS * NB]], offset=0, channel_multiplier=1)
+    nisa.tensor_scalar(dst=jp, data=jp, op0=nl.right_shift, operand0=4)
+    oi = _sb((P_MAX, ROWS, NB), nl.int32)
+    nisa.dma_copy(dst=oi, src=selrep.ap(pattern=[[CAND_BLOCKS // SNAKE_PARTITIONS, P_MAX], [CAND_BS * CAND_BLOCKS, ROWS], [1, NB]],
+                                        offset=NB * lane), **_DMA)
+    oi2 = oi.reshape((P_MAX, ROWS * NB))
+    nisa.tensor_scalar(dst=oi2, data=oi2, op0=nl.maximum, operand0=0)
+    nisa.tensor_scalar(dst=oi2, data=oi2, op0=nl.left_shift, operand0=3)
+    nisa.tensor_tensor(dst=oi2, data1=oi2, data2=jp, op=nl.bitwise_or)
+    ou = _sb((P_MAX, ROWS, NB), nl.uint32)
+    nisa.tensor_copy(dst=ou, src=oi)
+    from .attn_front import CACHE_FENCE_ON, CACHE_FENCE
+    lvs = _sb((P_MAX, NB * CAND_BS), nl.bfloat16)
+    raws = nl.ndarray((P_MAX, NB * CAND_BS), dtype=nl.float32, buffer=nl.private_hbm)  # head sums, candidate layout
+    kgs = [_sb((P_MAX, NKT, IDX_D), nl.bfloat16) for _ in range(2)]
+    kts = [_sb((P_MAX, NKT, P_MAX), nl.bfloat16) for _ in range(2)]
+    pws = _HW_ROWS[0]
+
+    def load(t):
+        kg = kgs[t % 2]
+        gk = nisa.dma_copy(dst=kg, src=idxk_cache.ap(pattern=[[IDX_D, P_MAX * NKT], [1, IDX_D]], offset=0,
+                                                     vector_offset=ou[0:P_MAX, t, 0:NB], indirect_dim=0))
+        if CACHE_FENCE_ON and CACHE_FENCE.get("idxk") is not None:
+            gk.depends_on(CACHE_FENCE["idxk"], kind=nisa.dependency.runtime)
+        kt = kts[t % 2]
+        for c0 in range(0, NKT, 8):
+            tp = nl.ndarray((P_MAX, 8, P_MAX), dtype=nl.bfloat16, buffer=nl.psum)
+            for c in range(8):
+                nisa.nc_transpose(dst=tp[0:P_MAX, c, 0:P_MAX], data=kg[0:P_MAX, c0 + c, 0:IDX_D])
+            nisa.tensor_copy(dst=kt[0:P_MAX, c0:c0 + 8, 0:P_MAX], src=tp)
+        return kt
+
+    def score(t, kt):
+        g, ti = t // 4, t % 4
+        # block-diagonal head weights hw[32 i + h, i] = w[t, h] / 64 in a 32-column stationary (PE column tiles are
+        # 32 wide), so the head sum of key-tile group sgrp lands on PSUM partitions 32 sgrp + i
+        hw = _sb((P_MAX, IDX_H), nl.bfloat16)
+        nisa.memset(dst=hw, value=0.0)
+        for i in range(4):
+            nisa.tensor_copy(dst=hw[i * IDX_H:(i + 1) * IDX_H, i:i + 1], src=pws[i * IDX_H:(i + 1) * IDX_H, t:t + 1])
+        stall = nl.ndarray((P_MAX, P_MAX), dtype=nl.float32, buffer=nl.psum)
+        for sgrp in range(NKT // 4):
+            raw = nl.ndarray((P_MAX, P_MAX), dtype=nl.float32, buffer=nl.psum)
+            for i in range(4):
+                nisa.nc_matmul(dst=raw[i * IDX_H:(i + 1) * IDX_H, 0:P_MAX],
+                               stationary=q_t[0:IDX_D, g, ti * IDX_H:(ti + 1) * IDX_H],
+                               moving=kt[0:P_MAX, 4 * sgrp + i, 0:P_MAX], tile_position=(0, i * IDX_H),
+                               tile_size=(IDX_D, IDX_H), accumulate=False)
+            relu = _sb((P_MAX, P_MAX), nl.bfloat16)
+            nisa.activation(dst=relu, op=nl.relu, data=raw)
+            nisa.nc_matmul(dst=stall[sgrp * IDX_H:(sgrp + 1) * IDX_H, 0:P_MAX], stationary=hw, moving=relu,
+                           tile_position=(0, sgrp * IDX_H), tile_size=(P_MAX, IDX_H), accumulate=False)
+        # partitions 32 sgrp + i -> the candidate layout's partitions 16 t + 4 sgrp + i: SBUF partitions cannot be
+        # remapped on chip (and a 4-partition engine access must start at a multiple of 32), so through private HBM
+        stsb = _sb((P_MAX, P_MAX))
+        nisa.tensor_copy(dst=stsb, src=stall)
+        for sgrp in range(NKT // 4):
+            p0 = SNAKE_PARTITIONS * t + 4 * sgrp
+            nisa.dma_copy(dst=raws[p0:p0 + 4, 0:P_MAX], src=stsb[sgrp * IDX_H:sgrp * IDX_H + 4, 0:P_MAX], **_DMA)
+
+    cur = load(0)  # software pipeline: row t + 1's gather and transposes are issued before row t's scoring
+    for t in range(ROWS):
+        nxt = load(t + 1) if t + 1 < ROWS else None
+        score(t, cur)
+        cur = nxt
+    k_cols = NB * CAND_BS
+    rawsb = _sb((P_MAX, k_cols))
+    nisa.dma_copy(dst=rawsb, src=raws, **_DMA)
+    nisa.tensor_tensor(dst=lvs, data1=mneg, data2=rawsb, op=nl.add)  # the scan's single bf16 rounding of mask + score
+    lv = nl.ndarray((P_MAX, k_cols), dtype=nl.bfloat16, buffer=nl.private_hbm)
+    lp = nl.ndarray((P_MAX, k_cols), dtype=nl.int32, buffer=nl.private_hbm)
+    nisa.dma_copy(dst=lv, src=lvs)
+    nisa.dma_copy(dst=lp, src=pout)
+    lv, lp = lv.reshape((ROWS, SNAKE_PARTITIONS, k_cols)), lp.reshape((ROWS, SNAKE_PARTITIONS, k_cols))
+    NCH = max(1, KL // TOPK_SEL_MAX)
+    cv, cp = _gather_lane_candidates(lv, lp, NCH * TOPK, chip_group, slots=NCH, bound=8 * KL)
+    LAST_DBG.append(dict(lv=lv, lp=lp, cv=cv, cp=cp))
+    positions, positions_km = indexer_topk_merge(cv, cp, TOPK, rows_contiguous=True, publish_key_major=True)
+    LAST_DBG[-1]["pos"] = positions
+    return positions, positions_km
+
+
 def idx_select(
     q_t: nl.NkiTensor,  # [128, 2, 128] bf16 SBUF (idx_query)
     head_w: list,  # head_weights()
@@ -522,6 +707,9 @@ def idx_select(
     private HBM (lane-local tile-major block columns) or None, positions_km [128, 8, 4] int32)."""
     KL, W = (kl if isinstance(kl, (tuple, list)) else (kl, min(kl, IDX_TILE)))
     assert KL % W == 0 and W % CHUNK == 0, (KL, W)
+    if cand_mask is not None and _compact_ok(KL):  # candidate user: cand_mask is layer 20's block selection
+        positions, positions_km = idx_select_cand(q_t, idxk_cache, lens, lane, cand_mask, KL, chip_group)
+        return positions, None, positions_km
     NT = KL // W
     Wb = W // CAND_BS
     NBL = KL // CAND_BS
@@ -541,7 +729,8 @@ def idx_select(
             h = _sb((P_MAX, 4))
             nisa.tensor_copy(dst=h, src=head_w[g])
             hw32.append(h)
-    n, flags, nfill, nf = _plan(lens, W, NT, -(-kloc // Wb) if cand_source else 0)
+    n, flags, nfill, nf = _plan(lens, W, NT, -(-kloc // Wb) if cand_source else 0,
+                                ncap=_USER_NCAP if cand_mask is not None else 0)
 
     # loop-carried per-row bounds relative to the current tile: rel = len_t - tile base, relb = last_blk_t - base/8
     rel, relb = [], []
@@ -876,6 +1065,13 @@ def idx_select(
             bcv = _exact_union(bcv, bcp, CAND_BLOCKS, bcols, xc)
         sel = indexer_topk_merge(bcv, bcp, CAND_BLOCKS, rows_contiguous=True)  # [8, 16, 128] global block ids
         LAST_BLOCK_SEL[0] = sel  # trace-time handle for the GK's debug_sel outputs
+        if _compact_ok(KL):  # the users take the block selection itself (+ a copy replicated on 8 partition groups,
+            # the layout of their gather offsets): no lane mask to build
+            selrep = nl.ndarray((ROWS, CAND_BS, SNAKE_PARTITIONS, CAND_BLOCKS // SNAKE_PARTITIONS), dtype=nl.int32,
+                                buffer=nl.private_hbm)
+            for j in range(CAND_BS):
+                nisa.dma_copy(dst=selrep[0:ROWS, j, 0:SNAKE_PARTITIONS, 0:CAND_BLOCKS // SNAKE_PARTITIONS], src=sel)
+            return positions, (sel, selrep), positions_km
         # this lane's additive mask: -BIG everywhere (one static DMA of the whole lane buffer, [128, KL/128]
         # fp32 = 4 KB a partition at 1M: cheap, and ordered before the zero scatters), 0.0 at its own selected blocks
         # shared halves (one per program) + a core_barrier after the zero scatter: the users' reads of the mask (inside
