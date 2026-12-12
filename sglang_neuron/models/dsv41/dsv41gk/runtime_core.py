@@ -169,6 +169,14 @@ class DSv41GKCore:
         # DSV41_GK_SAMPLE=0: the greedy-only head (sampled requests are rejected at admission)
         self.sampling = os.environ.get("DSV41_GK_SAMPLE", "1") == "1"
         self._fn = self._dfn = None
+        # DSV41_IDX_CAND_COMPACT=1: a second target variant (candidate-only index scoring on layers 24-36) for the
+        # slots whose rows see more than DSV41_IDX_CAND_MIN_KEYS index keys (default 16,384 = where the scan needs
+        # a second lane tile); shorter and idle slots run the scan variant, bit-identical to the switch being off.
+        # The variant is a per-chip choice (a slot = a chip); both have the same collectives.
+        self._fn_c = None
+        self.cand_compact = os.environ.get("DSV41_IDX_CAND_COMPACT", "0") == "1"
+        self.cand_min_keys = int(os.environ.get("DSV41_IDX_CAND_MIN_KEYS", "16384"))
+        self._c_warm, self._n_target = False, 0
         self._bufs, self._turn = {}, 0
         self.debug_log = []
 
@@ -333,6 +341,10 @@ class DSv41GKCore:
             self._ffn = torch.compile(lambda *x: fk(*x), backend="neuron", fullgraph=True, dynamic=False)
             return
         self._fn = torch.compile(lambda *x: k(*x), backend="neuron", fullgraph=True, dynamic=False)
+        if self.cand_compact:
+            kc = wrap_nki(make_shim("dsv41gk.dsv41_gk:dsv41_decode_giga_kernel_trn2", tnames,
+                                    dict(tsc, cand_compact=True), g, pack=tpack), alias_outputs_in_place=True)[2]
+            self._fn_c = torch.compile(lambda *x: kc(*x), backend="neuron", fullgraph=True, dynamic=False)
         if _XFER_FP8:  # FP8-KV Stage A admit conversion (kv_stage records -> the bf16 comp / idx caches)
             if _IDXK_FP8:
                 raise ValueError("DSV41_XFER_FP8=1 (Stage A) converts into bf16 index-key caches: not with DSV41_KV_FP8=idx")
@@ -860,7 +872,7 @@ class DSv41GKCore:
                 _dist.barrier()
                 self.align_ms = round((time.time() - _ta) * 1e3, 2)
         self._mark("target_submit")
-        outs = self._fn(*ins)
+        outs = self._target_fn(me)(*ins)
         self._mark("target_returned")
         outs = self._take_gather_bad(outs, fused=False)
         outs = self._take_idx_flags(outs, fused=False)
@@ -976,6 +988,20 @@ class DSv41GKCore:
                                          "fence_n": getattr(self, "_fence_n", 0)}) + "\n")
             self._rt_f.flush()
         return committed
+
+    def _target_fn(self, me):
+        """The target variant of this rank's slot for this step (the same on the slot's 4 ranks: slot state is
+        global). The candidate-only variant for a slot past the length threshold; once, on an all-idle step after
+        the first call, to compile and warm it with the scan variant (the server's idle warm-up steps)."""
+        if self._fn_c is None:
+            return self._fn
+        long_ = me.active and me.pos + ROWS > self.cand_min_keys
+        if not long_ and not self._c_warm and self._n_target >= 1 and not any(s.active for s in self.slots):
+            long_ = True
+        self._n_target += 1
+        if long_:
+            self._c_warm = True
+        return self._fn_c if long_ else self._fn
 
     def _eng_check(self, outs, me, rows, win):
         """DSV41_ENG_CHECK: the device engram rows / ids of this rank's 2 rows vs the host's (SlotHash + tables)."""

@@ -73,12 +73,17 @@ _LG_STRIDED = __import__("os").environ.get("DSV41_IDX_LG_STRIDED", "1") == "1"  
 # TIMING ONLY (wrong selections): DSV41_IDX_USER_NCAP=k caps the candidate-user layers' score loop at k lane tiles
 # (k x 8 x IDX_TILE keys a slot): the bound of what candidate-only scoring could save at a given context
 _USER_NCAP = int(__import__("os").environ.get("DSV41_IDX_USER_NCAP", "0"))
-# DSV41_IDX_CAND_COMPACT=1: the candidate-user layers (24 / 28 / 32 / 36) score ONLY layer 20's candidate keys
-# (2,048 blocks x 8 keys a row) instead of the masked full-length scan: see idx_select_cand. Needs the 1M-capacity
-# lane layout (a lane's share of a row's candidates = 2,048 keys = the merge's existing per-lane candidate count);
-# other capacities keep the scan. Default OFF: the selected set is the scan's up to ties at the cut and the order of the
-# 512 positions, so outputs are not bitwise the scan's; to be enabled after the accuracy evals through the PD pair.
-CAND_COMPACT = __import__("os").environ.get("DSV41_IDX_CAND_COMPACT", "0") == "1"
+# Candidate-only scoring (idx_select_cand): the candidate-user layers (24 / 28 / 32 / 36) score ONLY layer 20's
+# candidate keys (2,048 blocks x 8 keys a row) instead of the masked full-length scan. A TRACE-TIME property of a GK
+# variant (the kernel's cand_compact argument sets it): the runtime (DSV41_IDX_CAND_COMPACT=1) compiles a second
+# target variant with it and runs that variant only for slots longer than DSV41_IDX_CAND_MIN_KEYS; shorter slots run
+# the scan variant, bit-identical to a build without the switch. Reason: the merged top-512 is the scan's SET only up
+# to ties at the 512th bf16 score (tie classes of 9-23 keys on real text) and its 512 slots come out in another
+# order (the scan's order is a by-product of its two-stage top-k, not a function of the scores), which changes the
+# attention's summation order; both perturb the outputs like any numeric change, and at short context the scan
+# costs one tile anyway. Needs the 1M-capacity lane layout (a lane's share of a row's candidates = 2,048 keys = the
+# merge's per-lane candidate count); other capacities keep the scan.
+CAND_COMPACT = False
 _QWIDE = __import__("os").environ.get("DSV41_IDX_QWIDE", "1") == "1"  # default on (gate 12-12: token-identical)
 _HW_ROWS = [None]  # trace-time handle: head_weights' stacked row weights [128, 8] bf16 SBUF (CAND_COMPACT)
 

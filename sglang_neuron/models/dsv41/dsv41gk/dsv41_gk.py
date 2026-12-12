@@ -169,11 +169,13 @@ def dsv41_decode_giga_kernel_trn2(
     _reset: bool = True,
     eng_debug: bool = False,  # tests: the device engram rows / ids as extra outputs (after the logits)
     emit_logits: bool = False,  # the head's [128, V_s] fp32 logit shard as an extra output (platform sampler rows)
+    cand_compact: bool = False,  # this variant's candidate-user layers score only the candidate keys (indexer.idx_select_cand)
 ):
     """Returns (tokens [128, 1] uint32, state_r2 [3, 8, 1024] fp32, win_cache, comp_r2, comp_r1, idxk_r2, idxk_r1)."""
     if _reset:
         reset_trace_names()
     indexer.LAST_MASK_FENCE[0] = None  # this trace's layer-20 mask fence (set by idx_select)
+    indexer.CAND_COMPACT, indexer._HW_ROWS[0] = bool(cand_compact), None  # this trace's variant
     from .attn_front import CACHE_FENCE
     CACHE_FENCE.clear()  # this trace's cache-write fences (DSV41_CACHE_FENCE)
     prg = nl.program_id(0)
