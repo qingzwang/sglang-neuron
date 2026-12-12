@@ -7,8 +7,10 @@ merge's row-snake layout: row t on partitions 16t .. 16t+15, F columns each (16 
      FP32 bits (key = bits ^ 0x80000000 for a non-negative value, ~bits for a negative one), each step one compare +
      count over the row (the key -> FP32 inverse map is applied to the [128, 1] threshold only, so every compare is
      an FP32 compare; -0 is folded into +0 first);
-  2. n_gt / n_ge = per-row counts of values > t / >= t; when some row has n_ge > k (an FP32 tie at the k-th value)
-     a 21-step radix search (one runtime branch) finds the (k - n_gt)-th smallest position P* among that row's ties;
+  2. n_gt / n_ge = per-row counts of values > t / >= t; when some row has n_ge > k (an FP32 tie at the k-th value;
+     not counted when t is the dead value, i.e. the row has fewer than k live candidates: all dead entries are
+     taken anyway) a 21-step radix search (one runtime branch) finds the (k - n_gt)-th smallest position P* among
+     that row's ties;
   3. sel = (v > t) or (v == t and pos <= P*): exactly k a row (fewer only when the row has fewer than k candidates).
 
 Returned as the merge's ranking values (bf16): 1.0 for a selected live candidate, 0.5 for a selected dead one (pos
@@ -128,6 +130,12 @@ def exact_topk(v, pos, k: int, c, dbg=None):
     nisa.tensor_scalar(dst=need, data=n_gt, op0=nl.multiply, operand0=-1.0, op1=nl.add, operand1=float(k))
     over = _sb((P_MAX, 1))
     nisa.tensor_tensor(dst=over, data1=n_eq, data2=need, op=nl.greater)
+    # a row with fewer than k live candidates has its cut at the dead value (-1e30) and "ties" there by the thousand
+    # (short contexts, idle slots): every one of them is selected (as 0.5) with or without the position search, so
+    # such a row must not trigger the branch (it cost ~1.5 ms a step whenever a slot was short or idle)
+    tlive = _sb((P_MAX, 1))
+    nisa.tensor_scalar(dst=tlive, data=t, op0=nl.greater, operand0=-1.0e29)
+    nisa.tensor_tensor(dst=over, data1=over, data2=tlive, op=nl.multiply)
     anyo = _sb((1, 1))
     nisa.tensor_partition_reduce(dst=anyo, op=nl.maximum, data=over)
     fi = _sb((1, 1), nl.int32)

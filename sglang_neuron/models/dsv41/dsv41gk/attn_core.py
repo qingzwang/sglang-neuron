@@ -44,6 +44,15 @@ _PIPE_OUT = 23
 # debug only (DSV41_DBG_OOB_SKIP=1): the compressed-key gather skips out-of-range offsets instead of faulting, so a
 # call with a bad selection completes and its DSV41_DEBUG_SEL dumps can be inspected (never in serving)
 _OOB_DBG = {"oob_mode": nisa.oob_mode.skip} if __import__("os").environ.get("DSV41_DBG_OOB_SKIP") == "1" else {}
+# debug only (DSV41_ATTN_DBG_PERM=1): the 512 slots of every sparse layer's selection are attended in a fixed
+# pseudo-random order (the same on every rank, row and layer) instead of the indexer's order. The selected SET is
+# untouched; only the softmax denominator's and P V's summation order changes (the control experiment for a
+# selection path that returns the same keys in another order; DSV41_ATTN_DBG_PERM_FROM=24 confines it to the layers
+# whose order the candidate path changes). Never in serving.
+_DBG_PERM = __import__("os").environ.get("DSV41_ATTN_DBG_PERM", "0") == "1"
+_DBG_PERM_FROM = int(__import__("os").environ.get("DSV41_ATTN_DBG_PERM_FROM", "0"))  # ... only from this layer on
+DBG_O_OUT = [None]  # debug (the GK's debug_trace): (fp32 [L, 8, 4096], bf16 [L, 8, 4096]) shared HBM for o pre / post FP8
+DBG_O_L = [0]  # ... the layer being traced
 
 
 def _sb(shape, dtype=nl.float32):
@@ -110,6 +119,34 @@ def _key_major_to_kt(k_sb, ntiles: int, nkeys_last: int = P_MAX):
     return kt
 
 
+def _perm_slots(offs):
+    """DSV41_ATTN_DBG_PERM: offs [128, 8, 4] int32 SBUF (slot s = 4 p + i of row t at [p, t, i]) -> the same slots in
+    the order s -> pi(s), pi = a fixed bijection of 0..511 (affine, xor-shift, affine: mixes partitions and tiles)."""
+    nt = TOPK // P_MAX
+    st = _sb((P_MAX, nt, ROWS), nl.int32)  # slot-major [p, i, t]
+    nisa.tensor_copy(dst=st.reshape((P_MAX, nt * ROWS)).ap(
+        pattern=[[nt * ROWS, P_MAX], [1, ROWS], [ROWS, nt]], offset=0), src=offs)
+    rows = nl.ndarray((TOPK, ROWS), dtype=nl.int32, buffer=nl.private_hbm)  # row s = 4 p + i: the slot's 8 entries
+    nisa.dma_copy(dst=rows.reshape((P_MAX, nt, ROWS)), src=st, **_DMA)
+    pi = _sb((P_MAX, nt), nl.int32)
+    nisa.iota(dst=pi, pattern=[[1, nt]], offset=0, channel_multiplier=nt)
+    nisa.tensor_scalar(dst=pi, data=pi, op0=nl.multiply, operand0=197, op1=nl.add, operand1=101)
+    nisa.tensor_scalar(dst=pi, data=pi, op0=nl.bitwise_and, operand0=TOPK - 1)
+    sh = _sb((P_MAX, nt), nl.int32)
+    nisa.tensor_scalar(dst=sh, data=pi, op0=nl.right_shift, operand0=4)
+    nisa.tensor_tensor(dst=pi, data1=pi, data2=sh, op=nl.bitwise_xor)
+    nisa.tensor_scalar(dst=pi, data=pi, op0=nl.multiply, operand0=93, op1=nl.add, operand1=7)
+    nisa.tensor_scalar(dst=pi, data=pi, op0=nl.bitwise_and, operand0=TOPK - 1)
+    pu = _sb((P_MAX, nt), nl.uint32)
+    nisa.tensor_copy(dst=pu, src=pi)
+    g = _sb((P_MAX, nt, ROWS), nl.int32)
+    nisa.dma_copy(dst=g, src=rows.ap(pattern=[[ROWS, TOPK], [1, ROWS]], offset=0, vector_offset=pu, indirect_dim=0))
+    out = _sb((P_MAX, ROWS, nt), nl.int32)
+    nisa.tensor_copy(dst=out.reshape((P_MAX, ROWS * nt)).ap(
+        pattern=[[ROWS * nt, P_MAX], [1, nt], [nt, ROWS]], offset=0), src=g)
+    return out
+
+
 def attn_core(
     qr: nl.NkiTensor,  # [8, 1280] bf16 SBUF (front)
     cos_q: nl.NkiTensor, sin_q: nl.NkiTensor,  # [8, 32] fp32 HBM: the rows' RoPE
@@ -164,6 +201,8 @@ def attn_core(
         nc0 = comp_cache.shape[0] - 1
         offs = _sb((P_MAX, ROWS, ntile), nl.int32)
         nisa.dma_copy(dst=offs, src=positions_km, **_DMA)
+        if _DBG_PERM and DBG_O_L[0] >= _DBG_PERM_FROM:
+            offs = _perm_slots(offs)
         bad = _sb((P_MAX, ROWS, ntile))
         nisa.tensor_scalar(dst=bad, data=offs, op0=nl.less, operand0=0)
         offf = _sb((P_MAX, ROWS, ntile))
@@ -265,6 +304,9 @@ def attn_core(
     fq.rope_tail(o_all, ct, st, RD, inverse=True)
     # perf: on 128 partitions (HBM bounce), exact
     oq = fq.fq_fp8_block_wide(o_all.reshape((NH_LANE, ROWS * HD)), P_MAX, 32).reshape((NH_LANE, ROWS, HD))
+    if DBG_O_OUT[0] is not None and prg == 0:
+        nisa.dma_copy(dst=DBG_O_OUT[0][0][DBG_O_L[0]], src=o_all.reshape((NH_LANE, ROWS * HD)))
+        nisa.dma_copy(dst=DBG_O_OUT[0][1][DBG_O_L[0]], src=oq.reshape((NH_LANE, ROWS * HD)))
     # all rows' outputs, transposed for wo_a: oT[d, c = head*4 + d//128, t]
     oT = _sb((P_MAX, NH_LANE * HD // P_MAX, ROWS), nl.bfloat16)
     tq = nl.ndarray((P_MAX, ROWS, HD // P_MAX, NH_LANE), dtype=nl.bfloat16, buffer=nl.psum)

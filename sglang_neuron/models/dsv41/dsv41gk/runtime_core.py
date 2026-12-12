@@ -169,14 +169,11 @@ class DSv41GKCore:
         # DSV41_GK_SAMPLE=0: the greedy-only head (sampled requests are rejected at admission)
         self.sampling = os.environ.get("DSV41_GK_SAMPLE", "1") == "1"
         self._fn = self._dfn = None
-        # DSV41_IDX_CAND_COMPACT=1: a second target variant (candidate-only index scoring on layers 24-36) for the
-        # slots whose rows see more than DSV41_IDX_CAND_MIN_KEYS index keys (default 16,384 = where the scan needs
-        # a second lane tile); shorter and idle slots run the scan variant, bit-identical to the switch being off.
-        # The variant is a per-chip choice (a slot = a chip); both have the same collectives.
-        self._fn_c = None
+        # DSV41_IDX_CAND_COMPACT=1: the target program's candidate-user index layers (24-36) score only layer 20's
+        # candidate keys (indexer.idx_select_cand), on EVERY chip and slot: one target program, as without the switch.
+        # (A second, scan-only variant chosen by slot or by step was dropped: ranks that hold two loaded target
+        # programs and run different ones in a call do not meet in the collectives.)
         self.cand_compact = os.environ.get("DSV41_IDX_CAND_COMPACT", "0") == "1"
-        self.cand_min_keys = int(os.environ.get("DSV41_IDX_CAND_MIN_KEYS", "16384"))
-        self._c_warm, self._n_target = False, 0
         self._bufs, self._turn = {}, 0
         self.debug_log = []
 
@@ -326,6 +323,8 @@ class DSv41GKCore:
             tsc = dict(tsc, eng_debug=True)
         if os.environ.get("DSV41_TARGET_LOGITS"):  # tests: the head's logit shard (+ trace) as extra outputs
             tsc = dict(tsc, debug_trace=True)
+        if self.cand_compact:
+            tsc = dict(tsc, cand_compact=True)
         tnames = self._step_names() + self._weight_names() + R.CACHES
         tpack = None
         if self.pack and not self.fused:
@@ -341,10 +340,6 @@ class DSv41GKCore:
             self._ffn = torch.compile(lambda *x: fk(*x), backend="neuron", fullgraph=True, dynamic=False)
             return
         self._fn = torch.compile(lambda *x: k(*x), backend="neuron", fullgraph=True, dynamic=False)
-        if self.cand_compact:
-            kc = wrap_nki(make_shim("dsv41gk.dsv41_gk:dsv41_decode_giga_kernel_trn2", tnames,
-                                    dict(tsc, cand_compact=True), g, pack=tpack), alias_outputs_in_place=True)[2]
-            self._fn_c = torch.compile(lambda *x: kc(*x), backend="neuron", fullgraph=True, dynamic=False)
         if _XFER_FP8:  # FP8-KV Stage A admit conversion (kv_stage records -> the bf16 comp / idx caches)
             if _IDXK_FP8:
                 raise ValueError("DSV41_XFER_FP8=1 (Stage A) converts into bf16 index-key caches: not with DSV41_KV_FP8=idx")
@@ -872,7 +867,7 @@ class DSv41GKCore:
                 _dist.barrier()
                 self.align_ms = round((time.time() - _ta) * 1e3, 2)
         self._mark("target_submit")
-        outs = self._target_fn(me)(*ins)
+        outs = self._fn(*ins)
         self._mark("target_returned")
         outs = self._take_gather_bad(outs, fused=False)
         outs = self._take_idx_flags(outs, fused=False)
@@ -883,9 +878,16 @@ class DSv41GKCore:
             calls = os.environ.get("DSV41_DUMP_TRACE_CALLS", "1,2,3").split(",")
             if str(self._trace_n) in calls:
                 os.makedirs(dtr, exist_ok=True)
-                d = {"call": self._trace_n, "logits": outs[-2].cpu()}
-                if str(self.rank) in os.environ.get("DSV41_DUMP_TRACE_TRACE_RANKS", os.environ.get("DSV41_DUMP_TRACE_RANKS", "0")).split(","):
-                    d["trace"] = outs[-1].cpu()
+                tr_ = str(self.rank) in os.environ.get("DSV41_DUMP_TRACE_TRACE_RANKS", os.environ.get("DSV41_DUMP_TRACE_RANKS", "0")).split(",")
+                if os.environ.get("DSV41_DBG_ATTN_O", "0") == "1":  # the production head's logit shard (outs[8]) and
+                    # every layer's attention output of this rank's program-0 lane before / after its FP8 act-quant
+                    d = {"call": self._trace_n, "logits": outs[8].cpu()}
+                    if tr_:
+                        d["o32"], d["oq"] = outs[9].cpu(), outs[10].cpu()
+                else:
+                    d = {"call": self._trace_n, "logits": outs[-2].cpu()}
+                    if tr_:
+                        d["trace"] = outs[-1].cpu()
                 torch.save(d, f"{dtr}/trace_r{self.rank}_c{self._trace_n}.pt")
         self.last_outs = outs  # tests (DSV41_TARGET_LOGITS: outs[-2] = this rank's [128, V_s] fp32 logit shard)
         self._fine = [time.time()]  # perf instrumentation: target dispatch returned
@@ -934,7 +936,8 @@ class DSv41GKCore:
                     if lp:  # tests: this rank's vocab shard of the logits after the whole prompt (needs TARGET_LOGITS)
                         os.makedirs(lp, exist_ok=True)
                         torch.save({"slot": si, "P": s.pos, "row": 8 * si + sk - 1, "vbase": self.rank * 2020,
-                                    "logits": outs[-2][8 * si + sk - 1].cpu().clone(), "token": s.last,
+                                    "logits": (outs[-2] if os.environ.get("DSV41_TARGET_LOGITS") else outs[8])[
+                                        8 * si + sk - 1].cpu().clone(), "token": s.last,
                                     "admit": getattr(s, "admit_n", 0)},
                                    f"{lp}/s{si}_a{getattr(s, 'admit_n', 0)}_r{self.rank}.pt")
                 else:
@@ -988,20 +991,6 @@ class DSv41GKCore:
                                          "fence_n": getattr(self, "_fence_n", 0)}) + "\n")
             self._rt_f.flush()
         return committed
-
-    def _target_fn(self, me):
-        """The target variant of this rank's slot for this step (the same on the slot's 4 ranks: slot state is
-        global). The candidate-only variant for a slot past the length threshold; once, on an all-idle step after
-        the first call, to compile and warm it with the scan variant (the server's idle warm-up steps)."""
-        if self._fn_c is None:
-            return self._fn
-        long_ = me.active and me.pos + ROWS > self.cand_min_keys
-        if not long_ and not self._c_warm and self._n_target >= 1 and not any(s.active for s in self.slots):
-            long_ = True
-        self._n_target += 1
-        if long_:
-            self._c_warm = True
-        return self._fn_c if long_ else self._fn
 
     def _eng_check(self, outs, me, rows, win):
         """DSV41_ENG_CHECK: the device engram rows / ids of this rank's 2 rows vs the host's (SlotHash + tables)."""
@@ -1265,7 +1254,10 @@ class DSv41GKCore:
             return
         os.makedirs(d, exist_ok=True)
         qr, w, pos, blk = (t.cpu() for t in outs[-4:])
-        torch.save({"qr": qr, "widx": w, "pos": pos, "blk": blk, "p0": me.pos, "rows": rows,
+        cvp = {}
+        if outs[-6].numel() > 1:  # candidate path: the gathered candidate scores / positions of layers 24-36
+            cvp = {"cv": outs[-6].cpu(), "cp": outs[-5].cpu()}
+        torch.save({"qr": qr, "widx": w, "pos": pos, "blk": blk, "p0": me.pos, "rows": rows, "active": me.active, **cvp,
                     "idxk_r1": self.resident["idxk_r1"].cpu(), "idxk_r2": self.resident["idxk_r2"].cpu()},
                    f"{d}/sel_r{self.rank}_p{me.pos}.pt")
 

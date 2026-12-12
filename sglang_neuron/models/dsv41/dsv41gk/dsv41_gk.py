@@ -26,7 +26,7 @@ from dsv41gk.nk import gather_head_rows as _gather_head_rows
 from dsv41gk.nk import _publish_rows, _publish_lane_half
 from dsv41gk.nk import reset_trace_names, unique_name
 
-from . import attn_layer, engram, indexer, mhc, rows_device
+from . import attn_core, attn_layer, engram, indexer, mhc, rows_device
 from .engram_kernel import engram_device
 from .head_sample import dsv41_head_tail
 from .moe import dsv41_moe_decode_layer
@@ -41,6 +41,7 @@ KV_SOURCES = (2, 8, 14, 20)
 INDEX_SOURCES = (2, 8, 14, 20, 24, 28, 32, 36)
 OWNERS = (2, 8, 14, 20)
 CAND_SOURCE = 20
+_DBG_ATTN_O = __import__("os").environ.get("DSV41_DBG_ATTN_O", "0") == "1"  # debug outputs (see the kernel body)
 ENGRAM = (1, 14)
 DSPARK_TARGETS = (37, 38, 39)
 RATIOS = [0, 0] + [2] * 18 + [1] * 20
@@ -169,13 +170,13 @@ def dsv41_decode_giga_kernel_trn2(
     _reset: bool = True,
     eng_debug: bool = False,  # tests: the device engram rows / ids as extra outputs (after the logits)
     emit_logits: bool = False,  # the head's [128, V_s] fp32 logit shard as an extra output (platform sampler rows)
-    cand_compact: bool = False,  # this variant's candidate-user layers score only the candidate keys (indexer.idx_select_cand)
+    cand_compact: bool = False,  # the candidate-user layers score only the candidate keys (indexer.idx_select_cand)
 ):
     """Returns (tokens [128, 1] uint32, state_r2 [3, 8, 1024] fp32, win_cache, comp_r2, comp_r1, idxk_r2, idxk_r1)."""
     if _reset:
         reset_trace_names()
     indexer.LAST_MASK_FENCE[0] = None  # this trace's layer-20 mask fence (set by idx_select)
-    indexer.CAND_COMPACT, indexer._HW_ROWS[0] = bool(cand_compact), None  # this trace's variant
+    indexer.CAND_COMPACT, indexer._HW_ROWS[0] = bool(cand_compact), None  # this trace's setting
     from .attn_front import CACHE_FENCE
     CACHE_FENCE.clear()  # this trace's cache-write fences (DSV41_CACHE_FENCE)
     prg = nl.program_id(0)
@@ -228,6 +229,16 @@ def dsv41_decode_giga_kernel_trn2(
         indexer.LAST_FLAGS.clear()
         idx_flags = nl.ndarray((len(INDEX_SOURCES), P_MAX, 1), dtype=nl.float32, buffer=nl.shared_hbm,
                                name="o_idx_flags")
+    dbg_o = None
+    attn_core.DBG_O_OUT[0] = None
+    if _DBG_ATTN_O:  # debug: every layer's attention output of this rank's program-0 lane (8 heads x 8 rows x 512) after
+        # the inverse RoPE (the fp32 key sum x 1/denominator as the kernel holds it: bf16 values) and after its FP8
+        # act-quant (the wo_a input) -> two outputs after the logits (runtime_core's DSV41_DUMP_TRACE saves them)
+        assert emit_logits, "DSV41_DBG_ATTN_O needs the emitted logits (DSV41_EMIT_LOGITS=1)"
+        dbg_o = (nl.ndarray((num_layers, 8, ROWS * 512), dtype=nl.float32, buffer=nl.shared_hbm, name="o_dbg_o32"),
+                 nl.ndarray((num_layers, 8, ROWS * 512), dtype=nl.bfloat16, buffer=nl.shared_hbm, name="o_dbg_oq"))
+        attn_core.DBG_O_OUT[0] = dbg_o
+    dbg_cv = dbg_cp = None
     if debug_sel:
         dbg_qr = nl.ndarray((len(INDEX_SOURCES), ROWS, 1280), dtype=nl.bfloat16, buffer=nl.shared_hbm, name="o_dbg_qr")
         dbg_w = nl.ndarray((len(INDEX_SOURCES), ROWS, 32), dtype=nl.bfloat16, buffer=nl.shared_hbm, name="o_dbg_w")
@@ -300,6 +311,7 @@ def dsv41_decode_giga_kernel_trn2(
         bg_a = mhc.Background(mhc.mixer_gen(sf, wa, eps, hc_eps, sinkhorn_iters))
         nflag0 = len(indexer.LAST_FLAGS)
         nbad0 = len(indexer.LAST_BAD)
+        attn_core.DBG_O_L[0] = L
         _, pos_l, mask_l, fr = attn_layer.attn_layer(
             x_rows, w, caches, step, chip_group, cfg, lb2 if ratio == 2 else lb1, kl2 if ratio == 2 else kl1,
             carried_positions=positions, cand_mask=cand_mask, out_rows=out_rows,
@@ -336,6 +348,16 @@ def dsv41_decode_giga_kernel_trn2(
             nisa.dma_copy(dst=dbg_pos[j], src=pos_l[0])
             if cfg["cand_source"]:
                 nisa.dma_copy(dst=dbg_blk, src=indexer.LAST_BLOCK_SEL[0])
+        if debug_sel and cfg.get("cand_user") and "cvs" in indexer.LAST_DBG[-1]:  # candidate path: the gathered
+            d_ = indexer.LAST_DBG[-1]  # candidate scores (the values the cut is taken on) and positions
+            if dbg_cv is None:
+                dbg_cv = nl.ndarray((4,) + tuple(d_["cvs"].shape), dtype=d_["cvs"].dtype, buffer=nl.shared_hbm,
+                                    name="o_dbg_cv")
+                dbg_cp = nl.ndarray((4,) + tuple(d_["cp"].shape), dtype=nl.int32, buffer=nl.shared_hbm,
+                                    name="o_dbg_cp")
+            if prg == 0:
+                nisa.dma_copy(dst=dbg_cv[(24, 28, 32, 36).index(L)], src=d_["cvs"])
+                nisa.dma_copy(dst=dbg_cp[(24, 28, 32, 36).index(L)], src=d_["cp"])
         if cfg["kv_source"] and ratio == 2 and prg == 0:
             nisa.dma_copy(dst=state_r2[(2, 8, 14).index(L)], src=fr["state"])
         apre, apost, acomb = bg_a.finish()
@@ -401,14 +423,27 @@ def dsv41_decode_giga_kernel_trn2(
     out = (io_tokens, io_state, io_main_hidden, win_cache, comp_r2, comp_r1, idxk_r2, idxk_r1)
     if emit_logits:
         out = out + (res[0],)
+    if dbg_o is not None:
+        for t in dbg_o:
+            nisa.core_barrier(data=t, cores=(0, 1))
+        out = out + dbg_o
     if eng_debug and eng_win is not None:
         out = out + (emb_rows, eng_ids)
+    attn_core.DBG_O_OUT[0] = None
     if debug_trace:
         out = out + (res[0], trace)
     if debug_sel:
-        for t in (dbg_qr, dbg_w, dbg_pos, dbg_blk):
+        if dbg_cv is None:  # scan build: placeholders
+            dbg_cv = nl.ndarray((1, 1), dtype=nl.float32, buffer=nl.shared_hbm, name="o_dbg_cv")
+            dbg_cp = nl.ndarray((1, 1), dtype=nl.int32, buffer=nl.shared_hbm, name="o_dbg_cp")
+            if prg == 0:
+                z_ = nl.ndarray((1, 1), dtype=nl.int32, buffer=nl.sbuf)
+                nisa.memset(dst=z_, value=0)
+                nisa.dma_copy(dst=dbg_cp, src=z_)
+                nisa.dma_copy(dst=dbg_cv, src=z_.view(nl.float32))
+        for t in (dbg_cv, dbg_cp, dbg_qr, dbg_w, dbg_pos, dbg_blk):
             nisa.core_barrier(data=t, cores=(0, 1))
-        out = out + (dbg_qr, dbg_w, dbg_pos, dbg_blk)
+        out = out + (dbg_cv, dbg_cp, dbg_qr, dbg_w, dbg_pos, dbg_blk)
     if dbg_route is not None:
         nisa.core_barrier(data=dbg_route, cores=(0, 1))
         out = out + (dbg_route,)

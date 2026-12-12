@@ -74,21 +74,19 @@ _LG_STRIDED = __import__("os").environ.get("DSV41_IDX_LG_STRIDED", "1") == "1"  
 # (k x 8 x IDX_TILE keys a slot): the bound of what candidate-only scoring could save at a given context
 _USER_NCAP = int(__import__("os").environ.get("DSV41_IDX_USER_NCAP", "0"))
 # Candidate-only scoring (idx_select_cand): the candidate-user layers (24 / 28 / 32 / 36) score ONLY layer 20's
-# candidate keys (2,048 blocks x 8 keys a row) instead of the masked full-length scan. A TRACE-TIME property of a GK
-# variant (the kernel's cand_compact argument sets it): the runtime (DSV41_IDX_CAND_COMPACT=1) compiles a second
-# target variant with it and runs that variant only for slots longer than DSV41_IDX_CAND_MIN_KEYS; shorter slots run
-# the scan variant, bit-identical to a build without the switch. Reason: the merged top-512 is the scan's SET only up
-# to ties at the 512th bf16 score (tie classes of 9-23 keys on real text) and its 512 slots come out in another
-# order (the scan's order is a by-product of its two-stage top-k, not a function of the scores), which changes the
-# attention's summation order; both perturb the outputs like any numeric change, and at short context the scan
-# costs one tile anyway. Needs the 1M-capacity lane layout (a lane's share of a row's candidates = 2,048 keys = the
+# candidate keys (2,048 blocks x 8 keys a row) instead of the masked full-length scan. A TRACE-TIME property of the
+# GK (the kernel's cand_compact argument, the runtime's DSV41_IDX_CAND_COMPACT=1): every chip and slot of the one
+# target program takes it, at every context length. The candidates are exactly the keys the scan's mask leaves
+# alive, so the top-512 is the scan's SET up to the cut's tie class; the 512 slots come out in another order (the
+# scan's order is a by-product of its two-stage top-k, not a function of the scores), which changes the attention's
+# fp32 summation order. Needs the 1M-capacity lane layout (a lane's share of a row's candidates = 2,048 keys = the
 # merge's per-lane candidate count); other capacities keep the scan.
 CAND_COMPACT = False
 # DSV41_IDX_CAND_FP32=1: the candidate path's top-512 cut on the FP32 head sums instead of their bf16 rounding (the
 # scan must round: it ranks with nisa.topk, bf16 only, over the whole context; the candidate path has 16,384 scores a
 # row). The lanes all-gather FP32 scores, idx_exact.exact_topk takes the exact top-512 of the union (ties, now rare,
 # to the lowest position) and the merge ranks its 0/1 selection. Default 1 (0: the bf16 cut of the first version);
-# it only matters in the candidate variant, which DSV41_IDX_CAND_COMPACT (default 0) enables.
+# it only matters on the candidate path, which DSV41_IDX_CAND_COMPACT (default 0) enables.
 _CAND_FP32 = __import__("os").environ.get("DSV41_IDX_CAND_FP32", "1") == "1"
 _QWIDE = __import__("os").environ.get("DSV41_IDX_QWIDE", "1") == "1"  # default on (gate 12-12: token-identical)
 _HW_ROWS = [None]  # trace-time handle: head_weights' stacked row weights [128, 8] bf16 SBUF (CAND_COMPACT)
@@ -685,6 +683,7 @@ def idx_select_cand(q_t, idxk_cache, lens, lane: int, cand, KL: int, chip_group:
     lv, lp = lv.reshape((ROWS, SNAKE_PARTITIONS, k_cols)), lp.reshape((ROWS, SNAKE_PARTITIONS, k_cols))
     NCH = max(1, KL // TOPK_SEL_MAX)
     cv, cp = _gather_lane_candidates(lv, lp, NCH * TOPK, chip_group, slots=NCH, f32=_CAND_FP32, bound=8 * KL)
+    cvs = cv  # debug_sel: the gathered scores the cut is taken on
     if _CAND_FP32:  # the exact FP32 top-512 of the row's 16,384 candidates -> the merge's ranking values (1 / 0.5 / -1)
         F = cv.shape[1] // SNAKE_PARTITIONS
         v = _sb((P_MAX, F))
@@ -696,7 +695,7 @@ def idx_select_cand(q_t, idxk_cache, lens, lane: int, cand, KL: int, chip_group:
         selv = idx_exact.exact_topk(v, pf, TOPK, idx_exact.consts())
         cv = nl.ndarray((ROWS, SNAKE_PARTITIONS * F), dtype=nl.bfloat16, buffer=nl.private_hbm)
         nisa.dma_copy(dst=cv.reshape((P_MAX, F)), src=selv)
-    LAST_DBG.append(dict(lv=lv, lp=lp, cv=cv, cp=cp))
+    LAST_DBG.append(dict(lv=lv, lp=lp, cv=cv, cp=cp, cvs=cvs))
     positions, positions_km = indexer_topk_merge(cv, cp, TOPK, rows_contiguous=True, publish_key_major=True)
     LAST_DBG[-1]["pos"] = positions
     return positions, positions_km
