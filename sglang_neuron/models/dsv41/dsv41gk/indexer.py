@@ -90,7 +90,7 @@ CAND_COMPACT = False
 _CAND_FP32 = __import__("os").environ.get("DSV41_IDX_CAND_FP32", "1") == "1"
 _QWIDE = __import__("os").environ.get("DSV41_IDX_QWIDE", "1") == "1"  # default on (gate 12-12: token-identical)
 _HW_ROWS = [None]  # trace-time handle: head_weights' stacked row weights [128, 8] bf16 SBUF (CAND_COMPACT)
-# DSV41_IDX_ROW8=1 (default 0 until the PD pair accepts it): the full-length scan of the index SOURCE layers (2 / 8 /
+# DSV41_IDX_ROW8 (default 1; 0 restores the per-group scan loop): the full-length scan of the index SOURCE layers (2 / 8 /
 # 14 ratio 2, 20 candidate source) with the 8 rows on 8 partitions instead of two 4-row token groups: the two groups'
 # head sums accumulate into ONE [8, 512] PSUM tile (each group's stationary is zero in the other group's 4 columns:
 # the same products in the same order plus exact zeros), so the length mask, the mask add, layer 20's block maximum /
@@ -99,7 +99,7 @@ _HW_ROWS = [None]  # trace-time handle: head_weights' stacked row weights [128, 
 # 4 -> 1 a ratio-2 tile. Profile (2.33, 100K): those writes are issued one after another on the Scalar engine at
 # ~2.2 us each, between the relus, and are what an iteration waits for. Same scores, same lane buffers, same
 # top-k: the selection is bitwise the scan's. One target program for every chip and slot, as before.
-_ROW8 = __import__("os").environ.get("DSV41_IDX_ROW8", "0") == "1"
+_ROW8 = __import__("os").environ.get("DSV41_IDX_ROW8", "1") == "1"
 # DSV41_IDX_ROW8_UT=k (1, 2, 4; default 2): k times the lane tiles a loop iteration under DSV41_IDX_ROW8 (profile: an
 # iteration carries ~9 us that is not scoring - the first key read's latency, the wait for the tile write, the
 # back edge): 2 ratio-1 / 4 ratio-2 tiles = 8 sub-chunks an iteration at the default. The trip count rounds up to
