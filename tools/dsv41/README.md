@@ -152,6 +152,7 @@ the old value gives the old path.
 | `DSV41_MHC_ROWSPLIT=1`, `DSV41_IDX_LG_STRIDED=1`, `DSV41_IDX_QWIDE=1` | decode (this branch, "Decode step"): mHC streams row-split across the LNC2 pair, strided lane-gather copies, index query quant on 128 partitions; bit-identical |
 | `DSV41_LATE_DRAFTS=1` | decode (this branch): the drafter's drafts are read at the next step (before any admit / release), not inside the step; token-identical |
 | `DSV41_IDX_CAND_COMPACT=1`, `DSV41_IDX_CAND_FP32=1` | decode (this branch): index layers 24-36 score only layer 20's candidate keys, on every slot, top-512 cut on FP32 scores; not bitwise (`0` restores the full-length scan) |
+| `DSV41_IDX_ROW8=0` (`1` enables; `DSV41_IDX_ROW8_UT=2`) | decode (branch dsv41-trn2-pd-decode-ctx): the full-length scan of the index source layers (2 / 8 / 14 / 20) with the 8 rows on 8 partitions, one score write a lane tile, 8 sub-chunks a loop iteration; token-identical on the dev-box gate, target -0.5 ms at 16K-100K, -0.8 at 300K, -2.0 at 1M on SDK 2.34 (one-node harness); default off until a PD run accepts it |
 
 Already the release value in the release sources (unchanged): `DSV41CP_BOUNDED_REPLAY=1`, `DSV41CP_BOUNDED_TAIL=1`,
 `DSV41CP_EG_PREFETCH=1`, `DSV41CP_TAIL_RT=1`, `DSV41CP_SINGLE=1`, `DSV41CP_MAXP=1048576`, `DSV41CP_KV8_REC=1`,

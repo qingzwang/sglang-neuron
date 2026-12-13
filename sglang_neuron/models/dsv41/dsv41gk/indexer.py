@@ -90,6 +90,25 @@ CAND_COMPACT = False
 _CAND_FP32 = __import__("os").environ.get("DSV41_IDX_CAND_FP32", "1") == "1"
 _QWIDE = __import__("os").environ.get("DSV41_IDX_QWIDE", "1") == "1"  # default on (gate 12-12: token-identical)
 _HW_ROWS = [None]  # trace-time handle: head_weights' stacked row weights [128, 8] bf16 SBUF (CAND_COMPACT)
+# DSV41_IDX_ROW8=1 (default 0 until the PD pair accepts it): the full-length scan of the index SOURCE layers (2 / 8 /
+# 14 ratio 2, 20 candidate source) with the 8 rows on 8 partitions instead of two 4-row token groups: the two groups'
+# head sums accumulate into ONE [8, 512] PSUM tile (each group's stationary is zero in the other group's 4 columns:
+# the same products in the same order plus exact zeros), so the length mask, the mask add, layer 20's block maximum /
+# pin / cast run once a 512-key sub-chunk instead of twice, and a lane tile's scores (block maxima) leave in ONE
+# runtime-offset DMA a tile instead of one per (sub-chunk, group): 8 -> 1 a ratio-1 tile (16 -> 2 on layer 20),
+# 4 -> 1 a ratio-2 tile. Profile (2.33, 100K): those writes are issued one after another on the Scalar engine at
+# ~2.2 us each, between the relus, and are what an iteration waits for. Same scores, same lane buffers, same
+# top-k: the selection is bitwise the scan's. One target program for every chip and slot, as before.
+_ROW8 = __import__("os").environ.get("DSV41_IDX_ROW8", "0") == "1"
+# DSV41_IDX_ROW8_UT=k (1, 2, 4; default 2): k times the lane tiles a loop iteration under DSV41_IDX_ROW8 (profile: an
+# iteration carries ~9 us that is not scoring - the first key read's latency, the wait for the tile write, the
+# back edge): 2 ratio-1 / 4 ratio-2 tiles = 8 sub-chunks an iteration at the default. The trip count rounds up to
+# whole iterations, so up to k x UT - 1 tiles past the length are scored (they come out -BIG, as the second ratio-2
+# tile already does): the same selection.
+_ROW8_UT = int(__import__("os").environ.get("DSV41_IDX_ROW8_UT", "2"))
+# DSV41_IDX_ROW8_ORD (default 1): PE order of a sub-chunk under DSV41_IDX_ROW8: 1 = q.k(0), q.k(1), head-sum(0),
+# head-sum(1); 0 = q.k, relu, head-sum per group (the old loop's order). Same instructions, same results.
+_ROW8_ORD = __import__("os").environ.get("DSV41_IDX_ROW8_ORD", "1") == "1"
 
 
 def _compact_ok(KL: int) -> bool:
@@ -455,6 +474,15 @@ def _sn_write(buf, rstride: int, src, g: int, sub: int, i, cw: int, per_sub: int
                   src=src.reshape((4, nq, cw)), **_HW)
 
 
+def _sn_write8(buf, rstride: int, src, i, cw: int):
+    """DSV41_IDX_ROW8: a whole lane tile of scores / block maxima of the 8 rows [8, 16 cw] (row-major SBUF) -> the lane
+    buffer's tile-blocked snake layout (as _sn_write: row t's tile-local index q cw + c at buf[16 t + q, i cw + c]):
+    one DMA a tile (runtime column offset i cw), the bytes the per-(sub-chunk, group) writes put there."""
+    return nisa.dma_copy(dst=buf.ap(pattern=[[SNAKE_PARTITIONS * rstride, ROWS], [rstride, SNAKE_PARTITIONS], [1, cw]],
+                                    offset=0, scalar_offset=i * cw, indirect_dim=1),
+                         src=src.reshape((ROWS, SNAKE_PARTITIONS, cw)), **_HW)
+
+
 def _topk_publish(t, snake: nl.NkiTensor, n: int, k: int, c0: int, w: int, lane: int):
     """top-k of each row's snake (a column range [c0, c0 + n/16) of the tile-blocked lane buffer, n live entries)
     -> (values t["vs"] [128, k/16] bf16, GLOBAL positions [128, k/16] int32, -1 for a dead (<= -BIG/2) slot).
@@ -777,6 +805,8 @@ def idx_select(
         nisa.iota(dst=blkpos, pattern=[[1, Wb]], offset=0, channel_multiplier=0)
 
     nsub = W // CHUNK
+    row8 = (_ROW8 and cand_mask is None and not RERANK and not IDXK_FP8 and _FUSE and not _CASTF and not _ABL
+            and W % (SNAKE_PARTITIONS * CAND_BS) == 0)  # DSV41_IDX_ROW8: score_tile8 below
     if IDXK_FP8:
         assert not RERANK, "DSV41_KV_FP8=idx: the RERANK key gathers read bf16 rows"
         KB, REC = _kb_rec(idxk_cache)
@@ -799,28 +829,114 @@ def idx_select(
     else:
         T_kt = [_sbz((IDX_D, CHUNK), nl.float8_e4m3 if IDXK_FP8 else nl.bfloat16) for _ in range(nsub)]
     T_raw = [nl.ndarray((P_MAX, CHUNK), dtype=nl.float32, buffer=nl.psum) for _ in range(max(2, _NR))]
-    T_st = [nl.ndarray((4, CHUNK), dtype=nl.float32, buffer=nl.psum) for _ in range(max(2, _STR))]
+    T_st = [nl.ndarray((4, CHUNK), dtype=nl.float32, buffer=nl.psum) for _ in range(0 if row8 else max(2, _STR))]
     T_relu = [_sbz((P_MAX, CHUNK), nl.float32 if RERANK else nl.bfloat16) for _ in range(max(2, _NR))]
-    T_m = [_sbz((4, CHUNK)) for _ in range(2)]
-    T_s = [_sbz((4, CHUNK)) for _ in range(2)]
+    T_m = [_sbz((4, CHUNK)) for _ in range(0 if row8 else 2)]
+    T_s = [_sbz((4, CHUNK)) for _ in range(0 if row8 else 2)]
     # per (group, sub-chunk): after the loop they hold the LAST tile's scores (re-written statically, see below)
     # tiles per loop iteration (ratio 2: 2 x 1024 keys, as long as a ratio-1 iteration); never more than the lane
     # holds: with NT = 1 (16K capacity, ratio 2) a second tile would read keys past the cache and write past the lane
     # buffer (runtime-offset DMA out of bounds, NRT 1006). Both are powers of two, so UT divides NT and the last
     # group's second tile (n_it - 1) UT + 1 <= NT - 1.
     UT = min(max(1, 2048 // W), NT)
-    T_sb = [[[_sbz((4, CHUNK), nl.bfloat16) for _ in range(nsub)] for _ in range(2)] for _ in range(UT)]
+    if row8 and _ROW8_UT > 1:
+        assert _ROW8_UT in (2, 4), _ROW8_UT
+        UT = min(UT * _ROW8_UT, NT)
+    T_sb = [[[_sbz((4, CHUNK), nl.bfloat16) for _ in range(nsub)] for _ in range(2)] for _ in range(0 if row8 else UT)]
     T_lo = ([[[_sbz((4, CHUNK), nl.uint16) for _ in range(nsub)] for _ in range(2)] for _ in range(UT)]
             if RERANK else None)
     T_cm = [_sbz((4, CHUNK // CAND_BS)) for _ in range(max(2, _CMR))] if cand_mask is not None else None
-    T_bm = [_sbz((4, CHUNK // CAND_BS)) for _ in range(2)] if cand_source else None
-    T_pin = [_sbz((4, CHUNK // CAND_BS)) for _ in range(2)] if cand_source else None
+    T_bm = [_sbz((4, CHUNK // CAND_BS)) for _ in range(2)] if cand_source and not row8 else None
+    T_pin = [_sbz((4, CHUNK // CAND_BS)) for _ in range(2)] if cand_source and not row8 else None
     T_bb = ([[[_sbz((4, CHUNK // CAND_BS), nl.bfloat16) for _ in range(nsub)] for _ in range(2)] for _ in range(UT)]
-            if cand_source else None)
+            if cand_source and not row8 else None)
     T_lb = ([[[_sbz((4, CHUNK // CAND_BS), nl.uint16) for _ in range(nsub)] for _ in range(2)] for _ in range(UT)]
             if (cand_source and RERANK) else None)
 
     T_w32 = [_sbz((4, CHUNK), nl.uint32), _sbz((4, CHUNK // CAND_BS), nl.uint32)] if RERANK else None
+
+    if row8:
+        ln8 = _sb((ROWS, 1))
+        nisa.dma_copy(dst=ln8, src=lens[0:ROWS, 0:1], **_DMA)
+        rel8 = _sb((ROWS, 1))  # loop-carried: len_t - the current tile's base
+        nisa.tensor_scalar(dst=rel8, data=ln8, op0=nl.subtract, operand0=float(lane * W - _KP_OFF))
+        keypos8 = _sb((ROWS, W))
+        nisa.iota(dst=keypos8, pattern=[[1, W]], offset=_KP_OFF, channel_multiplier=0)
+        hw8 = []  # group g's head weights in columns 4 g .. 4 g + 3 of an 8-column stationary, zero elsewhere
+        for g in range(2):
+            h = _sb((P_MAX, ROWS), nl.bfloat16)
+            nisa.memset(dst=h, value=0.0)
+            nisa.tensor_copy(dst=h[0:P_MAX, 4 * g:4 * g + 4], src=head_w[g])
+            hw8.append(h)
+        T_st8 = [nl.ndarray((ROWS, CHUNK), dtype=nl.float32, buffer=nl.psum) for _ in range(2)]
+        T_m8 = [_sbz((ROWS, CHUNK)) for _ in range(2)]
+        T_sb8 = [_sbz((ROWS, W), nl.bfloat16) for _ in range(UT)]  # a whole lane tile of scores: one write a tile
+        if cand_source:
+            lb8 = _sb((ROWS, 1))
+            nisa.dma_copy(dst=lb8, src=last_blk[0:ROWS, 0:1], **_DMA)
+            relb8 = _sb((ROWS, 1))
+            nisa.tensor_scalar(dst=relb8, data=lb8, op0=nl.subtract, operand0=float(lane * Wb))
+            blkpos8 = _sb((ROWS, Wb))
+            nisa.iota(dst=blkpos8, pattern=[[1, Wb]], offset=0, channel_multiplier=0)
+            T_bm8 = [_sbz((ROWS, CHUNK // CAND_BS)) for _ in range(2)]
+            T_pin8 = [_sbz((ROWS, CHUNK // CAND_BS)) for _ in range(2)]
+            T_bb8 = [_sbz((ROWS, Wb), nl.bfloat16) for _ in range(UT)]
+
+    def score_tile8(i, u=0):
+        """score_tile with the 8 rows on 8 partitions (DSV41_IDX_ROW8): the same key read, q.k, relu and head-sum
+        products, mask and single bf16 rounding per score; one score write (and one block write) a tile."""
+        base = i * (8 * W) + lane * W
+        sbt = T_sb8[u]
+        for sub in range(nsub):
+            c0 = sub * CHUNK
+            kt = T_kt[sub]
+            kr = nisa.dma_transpose(
+                kt.reshape((IDX_D, CHUNK // 16, 1, 16)),
+                idxk_cache.ap(pattern=[[IDX_D, 16], [16 * IDX_D, CHUNK // 16], [1, 1], [1, IDX_D]],
+                              offset=c0 * IDX_D, scalar_offset=base, indirect_dim=0),
+                **_HW,
+            )
+            from .attn_front import CACHE_FENCE_ON, CACHE_FENCE
+            if CACHE_FENCE_ON and CACHE_FENCE.get("idxk") is not None:
+                kr.depends_on(CACHE_FENCE["idxk"], kind=nisa.dependency.runtime)
+            st = T_st8[sub % 2]
+            # PE order q.k(0), q.k(1), head-sum(0), head-sum(1): the second q.k runs under the first relu (in the
+            # order q.k, head-sum per group the PE idles a relu, ~0.6 us, before each head sum)
+            rr = [(sub * 2 + g) % max(2, _NR) if _NR > 2 else g for g in range(2)]
+            # rows 4 g .. 4 g + 3 take group g's head sum, the other 4 rows + 0.0 (hoisted PSUM: explicit accumulate)
+            if _ROW8_ORD:
+                for g in range(2):
+                    nisa.nc_matmul(dst=T_raw[rr[g]], stationary=q_t[0:IDX_D, g, 0:P_MAX], moving=kt, accumulate=False)
+                for g in range(2):
+                    nisa.activation(dst=T_relu[rr[g]], op=nl.relu, data=T_raw[rr[g]])
+                for g in range(2):
+                    nisa.nc_matmul(dst=st, stationary=hw8[g], moving=T_relu[rr[g]], accumulate=(g > 0))
+            else:
+                for g in range(2):
+                    nisa.nc_matmul(dst=T_raw[rr[g]], stationary=q_t[0:IDX_D, g, 0:P_MAX], moving=kt, accumulate=False)
+                    nisa.activation(dst=T_relu[rr[g]], op=nl.relu, data=T_raw[rr[g]])
+                    nisa.nc_matmul(dst=st, stationary=hw8[g], moving=T_relu[rr[g]], accumulate=(g > 0))
+            m = T_m8[sub % 2]
+            nisa.tensor_scalar(dst=m, data=keypos8[0:ROWS, c0:c0 + CHUNK], op0=nl.less, operand0=rel8,
+                               op1=nl.subtract, operand1=1.0)
+            nisa.scalar_tensor_tensor(dst=sbt[0:ROWS, c0:c0 + CHUNK], data=m, op0=nl.multiply, operand0=BIG,
+                                      op1=nl.add, operand1=st)
+            if cand_source:
+                b0 = c0 // CAND_BS
+                bm, pin = T_bm8[sub % 2], T_pin8[sub % 2]
+                nisa.tensor_reduce(dst=bm, op=nl.maximum,
+                                   data=sbt.reshape((ROWS, W // CAND_BS, CAND_BS))[0:ROWS, b0:b0 + CHUNK // CAND_BS, 0:CAND_BS],
+                                   axis=2)
+                nisa.tensor_scalar(dst=pin, data=blkpos8[0:ROWS, b0:b0 + CHUNK // CAND_BS], op0=nl.equal,
+                                   operand0=relb8, op1=nl.multiply, operand1=2.0 * BIG)
+                # the add writes the bf16 block tile (the separate cast's single rounding of the same fp32 sum)
+                nisa.tensor_tensor(dst=T_bb8[u][0:ROWS, b0:b0 + CHUNK // CAND_BS], data1=bm, data2=pin, op=nl.add)
+        _sn_write8(scores, RS, sbt, i, CW)
+        if cand_source:
+            _sn_write8(blocks, RB, T_bb8[u], i, CWB)
+        nisa.tensor_scalar(dst=rel8, data=rel8, op0=nl.subtract, operand0=float(8 * W))
+        if cand_source:
+            nisa.tensor_scalar(dst=relb8, data=relb8, op0=nl.subtract, operand0=float(8 * Wb))
 
     def split16(dst_hi, dst_lo, src, n):
         """FP32 [4, n] -> its high halves (a TRUNCATED bf16: monotone in the value) and low halves (uint16)."""
@@ -959,6 +1075,8 @@ def idx_select(
             if cand_source:
                 nisa.tensor_scalar(dst=relb[g], data=relb[g], op0=nl.subtract, operand0=float(8 * Wb))
 
+    if row8:
+        score_tile = score_tile8
     if UT > 1:
         n_it = (n + (UT - 1)) // UT
 
@@ -1003,6 +1121,11 @@ def idx_select(
     # 1M ratio 1, ~2 MB of DMA a ratio-1 layer: the one capacity-proportional cost left).
     for u in range(UT):
         last = (n_it - 1) * UT + u
+        if row8:
+            _sn_write8(scores, RS, T_sb8[u], last, CW)
+            if cand_source:
+                _sn_write8(blocks, RB, T_bb8[u], last, CWB)
+            continue
         for g in range(2):
             for sub in range(nsub):
                 _sn_write(scores, RS, T_sb[u][g][sub], g, sub, last, CW, CHUNK)
