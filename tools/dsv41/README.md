@@ -152,7 +152,7 @@ the old value gives the old path.
 | `DSV41_MHC_ROWSPLIT=1`, `DSV41_IDX_LG_STRIDED=1`, `DSV41_IDX_QWIDE=1` | decode (this branch, "Decode step"): mHC streams row-split across the LNC2 pair, strided lane-gather copies, index query quant on 128 partitions; bit-identical |
 | `DSV41_LATE_DRAFTS=1` | decode (this branch): the drafter's drafts are read at the next step (before any admit / release), not inside the step; token-identical |
 | `DSV41_IDX_CAND_COMPACT=1`, `DSV41_IDX_CAND_FP32=1` | decode (this branch): index layers 24-36 score only layer 20's candidate keys, on every slot, top-512 cut on FP32 scores; not bitwise (`0` restores the full-length scan) |
-| `DSV41_IDX_ROW8=0` (`1` enables; `DSV41_IDX_ROW8_UT=2`) | decode (branch dsv41-trn2-pd-decode-ctx): the full-length scan of the index source layers (2 / 8 / 14 / 20) with the 8 rows on 8 partitions, one score write a lane tile, 8 sub-chunks a loop iteration; token-identical on the dev-box gate, target -0.5 ms at 16K-100K, -0.8 at 300K, -2.0 at 1M on SDK 2.34 (one-node harness); default off until a PD run accepts it |
+| `DSV41_IDX_ROW8=1` (`DSV41_IDX_ROW8_UT=2`) | decode (this branch, "Decode step"): the full-length scan of the index source layers (2 / 8 / 14 / 20) with the 8 rows on 8 partitions, one score write a lane tile, 8 sub-chunks a loop iteration; bitwise (`0` restores the per-group scan loop) |
 
 Already the release value in the release sources (unchanged): `DSV41CP_BOUNDED_REPLAY=1`, `DSV41CP_BOUNDED_TAIL=1`,
 `DSV41CP_EG_PREFETCH=1`, `DSV41CP_TAIL_RT=1`, `DSV41CP_SINGLE=1`, `DSV41CP_MAXP=1048576`, `DSV41CP_KV8_REC=1`,
@@ -557,18 +557,19 @@ step is one device call over all slots, and that boundary is where the poll alre
 over one step (56.6 ms). Streaming the first token before admission would put output out before the KV is admitted. So
 this branch leaves it as it is.
 
-### PD pair on SDK 2.34: this branch (decode step, 2026-12-12)
+### PD pair on SDK 2.34: this branch (decode step, 2026-12-12 / 12-13)
 
-Expected of a clean install of this branch with no switch set (measured on the pair with the same code; "Decode step"):
+Expected of a clean install of this branch with no switch set (measured on the pair with the same code; "Decode step").
+The 8-row source scan (12-13) is bitwise, so the accuracy rows are the 12-12 ones; the AgentX rows are the `c8agx` hour:
 
 | check | expected |
 |---|---|
 | decode start | warm-up passes; lane-gather detector and BAD_EVENT 0 |
-| 16 probes | agreement with the scan builds (12/16 text-identical, first word 16/16); text-identical to the R2 hour's install |
+| 16 probes | agreement with the scan builds (12/16 text-identical, first word 16/16); text-identical to the R2 hour's install and to the 8-row scan's hour |
 | GSM8K / MMLU-Pro (standard 1,000) / AIME x8 pooled | 97.27 / 85.10 / 72.92 (MMLU-Pro spread across releases 84.5-85.8) |
-| AgentX c16, 3600 s, AL 3.51: TTFT mean / p50 / p90 / p95 | 0.836 / 0.596 / 1.490 / 2.277 s |
-| interactivity p50 / p90; TPOT p50 / p90 | 64.28 / 60.71 tok/s/user; 15.5 / 16.5 ms |
-| output throughput; decode step mean | 478.6 tok/s; 50.24 ms |
+| AgentX c16, 3600 s, AL 3.51: TTFT mean / p50 / p90 / p95 | 0.829 / 0.592 / 1.377 / 2.198 s (p90 1.35-1.50 between hours of one build) |
+| interactivity p50 / p90; TPOT p50 / p90 | 65.86 / 62.28 tok/s/user; 15.2 / 16.0 ms |
+| output throughput; decode step mean | 483.2 tok/s; 48.98 ms |
 
 ### PD pair: the releases
 
@@ -589,7 +590,7 @@ bitwise to cp_split10 on the 16 gate prompts):
 
 ## Decode step
 
-Three decode changes on top of the TTFT branch, each behind a switch whose default is the new path (setting the old
+Four decode changes on top of the TTFT branch, each behind a switch whose default is the new path (setting the old
 value gives the old path):
 
 | change | where | switch (default) | bitwise |
@@ -597,8 +598,10 @@ value gives the old path):
 | R5: the mHC residual streams row-split across the LNC2 pair; the HBM lane gather's copies as one strided DMA per (rank, half); the index query's FP4 fake-quant on 128 partitions | `dsv41gk/dsv41_gk.py`, `indexer.py`, `fq.py` | `DSV41_MHC_ROWSPLIT`, `DSV41_IDX_LG_STRIDED`, `DSV41_IDX_QWIDE` (`1`) | yes (16 probes text-identical) |
 | late drafts: the step returns right after the drafter launch; its drafts are read (rank-0 broadcast) at the start of the next step or before any admit / release, so SGLang's work between steps runs under the drafter's device time | `dsv41gk/runtime_core.py` `finish_drafts` | `DSV41_LATE_DRAFTS` (`1`) | yes (the same values reach the same slots; broadcast order unchanged; 16 probes text-identical with the switch on and off) |
 | R2: index layers 24 / 28 / 32 / 36 score only layer 20's 2,048 candidate blocks (16,384 keys a row) instead of the masked full-length scan, on every chip and slot (one target program), with the top-512 cut taken on the FP32 scores | `dsv41gk/indexer.py` `idx_select_cand`, `idx_exact.py` | `DSV41_IDX_CAND_COMPACT` (`1`; `0` = the scan), `DSV41_IDX_CAND_FP32` (`1`; `0` = bf16 cut) | no (below) |
+| the 8-row source scan: the full-length scan of the index source layers (2 / 8 / 14 ratio 2, 20 the candidate source) with the 8 rows on 8 partitions instead of two 4-row token groups; one score write a lane tile instead of one per (sub-chunk, group); 8 sub-chunks a loop iteration | `dsv41gk/indexer.py` `score_tile8` | `DSV41_IDX_ROW8` (`1`; `0` = the per-group loop), `DSV41_IDX_ROW8_UT` (`2`) | yes (same scores, same selection; 16 probes text-identical; one-node gate token-identical at 16K-1M, mixed and churn states) |
 
-Decode step (GK step, decode log, AgentX c16): 56.65 ms (before) -> 53.76 ms (R5 + late drafts) -> 50.24 ms (+ R2).
+Decode step (GK step, decode log, AgentX c16): 56.65 ms (before) -> 53.76 ms (R5 + late drafts) -> 50.24 ms (+ R2)
+-> 48.98 ms (+ the 8-row source scan).
 
 AgentX, concurrency 16, 1 h, acceptance length 3.51 (InferenceX aggregated results; all VALID, 0 stalls):
 
@@ -642,6 +645,59 @@ on the current build; not gated since 12-04); touched-only routed experts on a T
 a two-variant R2 (the candidate program only for slots past 16K keys): chips that run different target programs in
 one call do not meet in the world collectives - the decode returned out-of-vocab tokens or stalled (execution
 timeout) on its first short request.
+
+### The 8-row source scan (`DSV41_IDX_ROW8`, 2026-12-13)
+
+What is left of the scan after R2 is the full-length scoring in the four index source layers (2 / 8 / 14 / 20); it
+is the context slope of the target program. The old loop scored the 8 rows as two 4-row token groups and wrote each
+group's scores of each 512-key sub-chunk with its own runtime-offset DMA. Now the two groups' head sums accumulate
+into one [8, 512] tile (each group's stationary is zero in the other group's columns: the same products in the same
+order plus exact zeros), the length mask / block maximum / cast run once a sub-chunk, a lane tile's scores leave in
+one DMA (8 -> 1 a ratio-1 tile, 4 -> 1 a ratio-2 tile), and an iteration carries twice the tiles. Same scores, same
+lane buffers, same top-k: bitwise. Through the pair with the switch set (pair `c8r1`): warm-up passes, lane-gather
+detector and BAD_EVENT 0, 16 probes 16/16 text-identical to the build without it, GSM8K 97.27 (97.27 without).
+
+AgentX, concurrency 16, 1 h, acceptance length 3.51 (both VALID, 0 stalls, 0 errors):
+
+| | `c8agx` (+ the 8-row source scan) | `r2agx2` (R2 + R5 + late drafts) |
+|---|---|---|
+| TTFT mean / p50 / p90 / p95 | 0.829 / 0.592 / 1.377 / 2.198 s | 0.836 / 0.596 / 1.490 / 2.277 s |
+| full-response interactivity p50 / p90 | 65.86 / 62.28 tok/s/user | 64.28 / 60.71 |
+| TPOT p50 / p90 | 15.2 / 16.0 ms | 15.5 / 16.5 ms |
+| e2e latency p50 / p90 | 5.71 / 35.72 s | 5.83 / 37.18 s |
+| output throughput (per GPU total) | 483.2 tok/s (2042) | 478.6 tok/s (2008) |
+| decode step mean / p50 / p90 | 48.98 / 49.1 / 49.5 ms | 50.24 / 50.4 / 51.2 ms |
+| loop period / GK step / outside the step (stamps) | 52.04 / 48.96 / 3.08 ms | 53.21 / 50.22 / 2.99 ms |
+| target call inside the step (stamps) | 46.88 ms | 48.18 ms |
+
+Decode step by the longest active context of the step (logging-only stamps, rank 0):
+
+| longest context | < 128K | 128-256K | 256-512K | 512K-1M |
+|---|---|---|---|---|
+| before (`r2agx2`) | 48.4 ms | 48.9 | 50.1 | 50.9 |
+| the 8-row source scan (`c8agx`) | 48.0 ms | 48.3 | 48.9 | 49.3 |
+
+Target program on the decode node (SDK 2.34, one-node 64-rank harness, 16 slots at one context length, serving
+compile flags and runtime settings, same install, switch by environment, two runs each):
+
+| context of the 16 slots | 16K | 100K | 300K | 1M | 16K -> 1M |
+|---|---|---|---|---|---|
+| before (`DSV41_IDX_ROW8=0`) | 42.8 / 42.8 ms | 43.2 / 43.3 | 43.9 / 44.1 | 47.0 / 47.1 | +4.2 / +4.3 |
+| the 8-row source scan | 42.3 / 42.6 ms | 42.7 / 42.7 | 43.2 / 43.3 | 45.0 / 45.1 | +2.7 / +2.5 |
+
+Interactivity +2.5 % / +2.6 %, output +1.0 %, the step -1.26 ms over the hour's context mix. Nothing in the
+InferenceX line got slower; outside the step 2.99 -> 3.08 ms (not attributed).
+
+What is left: +2.5 to +2.7 ms of target time from 16K to 1M. The matmuls and stationary loads of the scan itself
+(about 2.7 us a 512-key sub-chunk) are an exact floor of about 1.6 ms at 1M, so at most ~1 ms more is reachable
+without changing what is computed (larger iterations with a guarded tail, one key read a tile); removing the rest
+means not scanning the whole context, which would be an approximation and is not done here.
+
+Rejected or without effect: re-ordering the PE instructions of a sub-chunk (`DSV41_IDX_ROW8_ORD`, default 1 = the
+served program; 0 measured the same on both SDKs); the 8 rows with one tile-pair an iteration only (-1.4 to -1.5 ms
+at 1M instead of -2.0); `DSV41_IDX_ROW8_UT=4` was not run (it scores more padding tiles at short context for an
+estimated -0.25 ms at 1M). With FP8 index keys or the re-rank the switch falls back to the per-group loop by
+construction. Summary: `verify/results/sdk234_decode/row8_pair.txt`.
 
 ## Verifying a clean checkout
 
