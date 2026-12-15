@@ -428,7 +428,7 @@ _NKI_COMPACT = _NKI and os.environ.get("HY4_NKI_COMPACT", "1") != "0"
 _NKI_HC_DECODE = _NKI and os.environ.get("HY4_NKI_HC_DECODE", "1") != "0"
 _HC_CHAIN = os.environ.get("HY4_HC_CHAIN", "0") == "1"  # the decode's layer-boundary HC post + pre in one kernel
 # decode rows the HC kernels take (past them the XLA post / pre)
-_HC_DEC_ROWS = int(os.environ.get("HY4_HC_DEC_ROWS", "16"))  # 112 rows: XLA 1.4 ms a group faster
+_HC_DEC_ROWS = int(os.environ.get("HY4_HC_DEC_ROWS", "128"))  # 28 rows on XLA: groups 162 -> 828 ms
 _NKI_ATTN_IN = _NKI and os.environ.get("HY4_NKI_ATTN_IN", "0") == "1"  # the decode attention input kernel
 # its q_a / kv_a sharded over the attention TP (kernels/attn_in.py qkv_sh; the prefill keeps the replicated ones)
 _QKV_SH = _NKI_ATTN_IN and os.environ.get("HY4_QKV_SH", "0") == "1"

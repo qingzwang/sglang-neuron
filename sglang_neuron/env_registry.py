@@ -32,6 +32,11 @@ KNOBS: dict = {
     "SGLANG_NEURON_GLM52_POINT": CONFIG,
     "SGLANG_NEURON_GLM52_MTP_SYNTHETIC_AL": BENCHMARK,
     "SGLANG_NEURON_GLM52_ATTN_W8": CONFIG,
+    # an external runtime class per graph family (model_executor.graph_runner.external_runtime_class), and the graph
+    # families whose own weights are not loaded because such a runtime brings its own (models/host.py)
+    "SGLANG_NEURON_EXTERNAL_RUNTIME_DECODE": CONFIG,
+    "SGLANG_NEURON_EXTERNAL_RUNTIME_PREFILL": CONFIG,
+    "SGLANG_NEURON_SKIP_GRAPH_WEIGHTS": CONFIG,
     # Hy4 (models/hy4): the staged runtime (runtime.py) and the sparse attention's per-rank key cap (model.py)
     "SGLANG_NEURON_HY4_STAGED": CONFIG,
     "SGLANG_NEURON_HY4_SPARSE_CAP": CONFIG,
