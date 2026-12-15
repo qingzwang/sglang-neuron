@@ -1,0 +1,57 @@
+diff -ru a/python/sglang/srt/entrypoints/http_server.py b/python/sglang/srt/entrypoints/http_server.py
+--- a/python/sglang/srt/entrypoints/http_server.py	2026-12-11 12:24:23.671007710 +0000
++++ b/python/sglang/srt/entrypoints/http_server.py	2026-12-11 12:24:23.696985307 +0000
+@@ -485,6 +485,7 @@
+         original_handler = super().get_route_handler()
+ 
+         async def custom_handler(request: Request):
++            request.scope["ttft_t0"] = time.time()  # HY4_TTFT_STAMPS (local logging patch): HTTP receipt, before body parse / validation
+             return await original_handler(ORJSONRequest(request.scope, request.receive))
+ 
+         return custom_handler
+diff -ru a/python/sglang/srt/entrypoints/openai/serving_base.py b/python/sglang/srt/entrypoints/openai/serving_base.py
+--- a/python/sglang/srt/entrypoints/openai/serving_base.py	2026-12-11 12:24:23.676231581 +0000
++++ b/python/sglang/srt/entrypoints/openai/serving_base.py	2026-12-11 12:24:23.698229052 +0000
+@@ -84,6 +84,7 @@
+         If you want to override this method, you should be careful to record the validation time.
+         """
+         received_time = monotonic_time()
++        _ttft_h = __import__("time").time()  # HY4_TTFT_STAMPS (local logging patch): handler entry (body parsed, validated)
+ 
+         try:
+             # Validate request
+@@ -106,6 +107,7 @@
+             if isinstance(adapted_request, (GenerateReqInput, EmbeddingReqInput)):
+                 # Only set timing fields if adapted_request supports them
+                 adapted_request.received_time = received_time
++                adapted_request._ttft_stamps = (raw_request.scope.get("ttft_t0"), _ttft_h, __import__("time").time())  # receipt, handler entry, render + tokenize done
+ 
+             # Note(Xinyuan): raw_request below is only used for detecting the connection of the client
+             if hasattr(request, "stream") and request.stream:
+diff -ru a/python/sglang/srt/managers/tokenizer_manager.py b/python/sglang/srt/managers/tokenizer_manager.py
+--- a/python/sglang/srt/managers/tokenizer_manager.py	2026-12-11 12:24:23.681351716 +0000
++++ b/python/sglang/srt/managers/tokenizer_manager.py	2026-12-11 12:24:23.701587923 +0000
+@@ -225,6 +225,7 @@
+ _REQUEST_STATE_WAIT_TIMEOUT = envs.SGLANG_REQUEST_STATE_WAIT_TIMEOUT.get()
+ 
+ logger = logging.getLogger(__name__)
++_TTFT_STAMPS = os.environ.get("HY4_TTFT_STAMPS", "0") == "1"  # local logging patch
+ 
+ 
+ def _validate_watermark_request(sampling_params: SamplingParams) -> None:
+@@ -1845,6 +1846,15 @@
+                 dispatch_ready.set()
+             tokenized_obj.time_stats = time_stats
+             tokenized_obj.time_stats.set_api_server_dispatch_finish_time()
++            if _TTFT_STAMPS:  # local logging patch: one line per request, wall seconds; no per-token work, no sync
++                _st = self.rid_to_state.get(tokenized_obj.rid); _ob = getattr(_st, "obj", None)
++                _h = getattr(_ob, "_ttft_stamps", None) or (None, None, None)
++                _pc, _w = time.perf_counter(), time.time()
++                _cv = lambda v: round(_w - (_pc - v), 4) if v else None  # noqa: E731
++                logger.info("TTFT_STAMPS %s", json.dumps({"rid": tokenized_obj.rid, "room": getattr(tokenized_obj, "bootstrap_room", None),
++                    "ntok": len(tokenized_obj.input_ids), "recv": _h[0], "handler": _h[1], "conv_done": _h[2],
++                    "tok_finish": _cv(time_stats.tokenize_finish_time), "dispatch": _cv(time_stats.api_server_dispatch_time),
++                    "dispatch_done": _cv(time_stats.api_server_dispatch_finish_time)}))
+         finally:
+             if not dispatched:
+                 self.cuda_vmm_feature_transport.cancel_for_dispatch(prepared_mm_items)

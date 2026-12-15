@@ -1,0 +1,66 @@
+# The serving venv's own packages on the SDK 2.34 Neuron DLAMI (pip install --no-deps -r, see install_node.sh).
+# Everything else (neuronx-cc 2.29, nki 0.8, torch-neuronx 2.14.3.1, fastapi, pydantic, requests, ...) comes from the
+# AMI's /opt/aws_neuronx_venv_torch_neuronx_2_14_3_1 through a .pth file. torch is the PyPI CUDA-13 build of 2.14.0
+# (same git as the AMI's +cpu build): sglang-neuron's NIXL loader picks the nixl_cu<N> variant by torch.version.cuda.
+# Only PyPI here: with the PyTorch CPU index as an extra index pip takes torch 2.14.0+cpu instead. torchvision
+# 0.29.0+cpu is installed from that index by install_node.sh in a separate step.
+anthropic==2.11.0
+apache-tvm-ffi==0.1.16
+blobfile==3.0.0
+compressed-tensors==0.20.1
+cuda-bindings==13.4.4
+cuda-pathfinder==1.8.3
+cuda-toolkit==13.0.3.0
+easydict==1.14
+gguf==0.19.0
+huggingface_hub==1.33.0
+interegular==0.3.3
+jiter==0.19.0
+llguidance==1.9.1
+loguru==0.8.0
+mistral_common==1.13.1
+mooncake-transfer-engine-non-cuda==0.3.14
+msgspec==0.22.0
+ninja==1.13.2
+numpy==2.3.5
+nvidia-cublas==13.1.1.3
+nvidia-cuda-cupti==13.0.85
+nvidia-cuda-nvrtc==13.0.88
+nvidia-cuda-runtime==13.0.96
+nvidia-cudnn-cu13==9.24.0.43
+nvidia-cufft==12.0.0.61
+nvidia-cufile==1.15.1.6
+nvidia-curand==10.4.0.35
+nvidia-cusolver==12.0.4.66
+nvidia-cusparse==12.6.3.3
+nvidia-cusparselt-cu13==0.8.1
+nvidia-nccl-cu13==2.30.7
+nvidia-nvjitlink==13.4.92
+nvidia-nvshmem-cu13==3.4.5
+nvidia-nvtx==13.0.85
+openai==2.6.1
+openai-harmony==0.0.4
+orjson==3.13.0
+partial-json-parser==0.2.1.1.post7
+py-spy==0.4.4
+pybase64==1.5.2
+pycountry==26.2.16
+pycryptodomex==3.24.2
+pydantic-extra-types==2.11.1
+python-multipart==0.0.34
+regex==2026.11.19
+sentencepiece==0.2.1
+setproctitle==1.3.8
+shellingham==1.5.4
+soundfile==0.13.1
+tiktoken==0.14.0
+tokenizers==0.23.2
+torch==2.14.0
+transformers==5.19.0
+triton==3.8.0
+typer==0.29.2
+uvicorn==0.54.0
+uvloop==0.23.0
+watchfiles==1.3.0
+xgrammar==0.2.7
+zstandard==0.25.0

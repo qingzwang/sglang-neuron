@@ -1,0 +1,106 @@
+diff --git a/sglang_neuron/managers/host_loop.py b/sglang_neuron/managers/host_loop.py
+index 55ece33..96f800a 100644
+--- a/sglang_neuron/managers/host_loop.py
++++ b/sglang_neuron/managers/host_loop.py
+@@ -58,6 +58,67 @@ def dispatch_event_loop(original, scheduler, *args, **kwargs):
+     return original(scheduler, *args, **kwargs)
+ 
+ 
++# HY4_TTFT_STAMPS=1 or the flag file /tmp/hy4_ttft_stamps (local logging patch, PD prefill): rank 0 logs one TTFT_CALL
++# line per forward - run_batch's wall times, the end of the result processing that follows it (where the host reads the
++# forward's outputs), and per request its scheduler receipt time and the tokens the forward covered. No device sync.
++import json as _json
++import logging as _logging
++import os as _os
++
++_ttft_log = _logging.getLogger(__name__)
++_TTFT = _os.environ.get("HY4_TTFT_STAMPS", "0") == "1" or _os.path.exists("/tmp/hy4_ttft_stamps")
++
++
++def _ttft_write(line):
++    """One line to the stamps file (not the logger: the scheduler ranks' logging setup dropped these records)."""
++    with open("/tmp/hy4_ttft_call.jsonl", "a") as f:
++        f.write(line + "\n")
++
++
++def _ttft_reqs(batch):
++    from sglang.srt.observability.req_time_stats import convert_time_to_realtime
++
++    out = []
++    for r in getattr(batch, "reqs", None) or []:
++        recv = getattr(getattr(r, "time_stats", None), "scheduler_recv_time", 0.0)
++        pre = getattr(r, "prefix_indices", None)
++        out.append({"rid": r.rid, "room": getattr(r, "bootstrap_room", None),
++                    "recv": round(convert_time_to_realtime(recv), 4) if recv else None,
++                    "n": int(getattr(r, "extend_input_len", 0) or 0), "P": len(getattr(r, "fill_ids", None) or ()),
++                    "S": len(pre) if pre is not None else 0, "full": len(r.origin_input_ids)})
++    return out
++
++
++def _ttft_rank0() -> bool:
++    from sglang.srt.managers import scheduler as _sched_mod
++
++    return int(_sched_mod.get_parallel().tp_rank) == 0
++
++
++def _ttft_run(original, scheduler, batch, *args, **kwargs):
++    # two lines a forward, joined by rids: the batch a result is processed with may be a copy of the launched one
++    if not _ttft_rank0():
++        return original(scheduler, batch, *args, **kwargs)
++    t0 = time.time()
++    info = _ttft_reqs(batch)
++    out = original(scheduler, batch, *args, **kwargs)
++    if info:
++        _ttft_write("TTFT_CALL " + _json.dumps({"t0": round(t0, 4), "t1": round(time.time(), 4),
++                                                "mode": str(batch.forward_mode), "reqs": info}))
++    return out
++
++
++def _ttft_result(original, scheduler, batch, result, *args, **kwargs):
++    if not _ttft_rank0():
++        return original(scheduler, batch, result, *args, **kwargs)
++    rids = [r.rid for r in (getattr(batch, "reqs", None) or [])]
++    t0 = time.time()
++    out = original(scheduler, batch, result, *args, **kwargs)
++    if rids:
++        _ttft_write("TTFT_RES " + _json.dumps({"t0": round(t0, 4), "t1": round(time.time(), 4), "rids": rids}))
++    return out
++
++
+ def _timed(kind, arg_of):
+     def hook(original, *args, **kwargs):
+         tr = host_trace.trace()
+@@ -78,6 +139,8 @@ def process_batch_result(original, scheduler, batch, result, *args, **kwargs):
+     """Record a 'result' row and, inside it, a 'finish' row: the per-request finish-state handling summed over the
+     batch, including the KV release of finished requests (arg: requests that finished). The 'finish' row starts with
+     the result and is written only when a request finished or the handling took over 1 ms."""
++    if _TTFT:
++        return _ttft_result(original, scheduler, batch, result, *args, **kwargs)
+     tr = host_trace.trace()
+     if tr is None:
+         return original(scheduler, batch, result, *args, **kwargs)
+@@ -105,6 +168,8 @@ def handle_finish_state(original, processor, req, *args, **kwargs):
+ def run_batch(original, scheduler, batch, *args, **kwargs):
+     """Record a 'launch' row. Right after an asynchronous launch, also write the buffered rows, once there are at
+     least FLUSH_ROWS // 4 of them."""
++    if _TTFT:
++        return _ttft_run(original, scheduler, batch, *args, **kwargs)
+     tr = host_trace.trace()
+     if tr is None:
+         return original(scheduler, batch, *args, **kwargs)
+@@ -147,9 +212,14 @@ def defining_target(target: str) -> str:
+ 
+ 
+ def register_hooks(registry, around) -> None:
++    S = "sglang.srt.managers.scheduler.Scheduler"
++    if _TTFT and not envs.host_trace_dir():  # the TTFT_CALL stamps alone
++        registry.register(f"{S}.run_batch", run_batch, around)
++        registry.register(f"{S}.process_batch_result", process_batch_result, around)
++        _ttft_write("TTFT_REGISTERED pid %d" % _os.getpid())
++        return
+     if not envs.host_trace_dir():
+         return
+-    S = "sglang.srt.managers.scheduler.Scheduler"
+     hooks = [
+         ("sglang.srt.managers.scheduler.dispatch_event_loop", dispatch_event_loop),
+         (f"{S}.run_batch", run_batch),
