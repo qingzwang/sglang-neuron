@@ -165,7 +165,7 @@ curl -s http://<PREFILL_IP>:8000/v1/chat/completions -H 'Content-Type: applicati
 | ranks | `--tp-size 64 --ep-size 64` (the runtime lays them out as TP4 x CP16) | `--tp-size 64 --ep-size 64` (GK: 16 slots x CP4) |
 | page / context | `--page-size 512 --context-length 262144` | same |
 | KV pool | `--max-total-tokens 1572864`, HiCache `--hicache-ratio 4 --hicache-write-policy write_through` | `--max-total-tokens 4194304` |
-| chunks | `--chunked-prefill-size 16384 --max-running-requests 4`; `HY4CP_CHUNKS=4096`, `HY4CP_CTX_BUCKETS=16384` (+ 262144), `HY4CP_LIVE_GATHER=1` | `--max-running-requests 16 --cuda-graph-bs-decode 16 --disable-overlap-schedule --disaggregation-decode-extra-slots 0` |
+| chunks | `--chunked-prefill-size 16384 --max-running-requests 4`; `HY4CP_CHUNKS=4096`, `HY4CP_CTX_BUCKETS=16384` (+ 262144), `HY4CP_LIVE_GATHER=1`, `HY4CP_IDX_LIVE_TILES=1 HY4CP_IDX_LIVE_ROWS=1` | `--max-running-requests 16 --cuda-graph-bs-decode 16 --disable-overlap-schedule --disaggregation-decode-extra-slots 0` |
 | speculation | - | `--speculative-algorithm DFLASH --speculative-num-draft-tokens 7` (one bucket of 112 rows) |
 | sampler | `SGLANG_NEURON_SAMPLER=topk_topp` when `AGENTX=1`, else greedy | same |
 | runtimes | `SGLANG_NEURON_EXTERNAL_RUNTIME_PREFILL=serve.runtime:Hy4CPPrefillRuntime` | `SGLANG_NEURON_EXTERNAL_RUNTIME_DECODE=hy4gk_dfly.runtime:Hy4GKDFlyRuntime`, `HY4_GK_ADMIT=push` |
@@ -223,7 +223,8 @@ Accuracy (greedy unless noted):
 | AIME 2025 (30) | 76.67 % |
 | AIME 2025 x8, T 0.9 (240) | 72.50 % |
 
-AgentX, accept length fixed at 3.76, 256K-capped corpus, one hour a point, 0 errors
+AgentX, accept length fixed at 3.76, 256K-capped corpus, one hour a point, 0 errors (c24 measured before the indexer
+change of section 8)
 (`docs/results/agentx/trn2_1p1d_gk_dfly_goldenal376_public_sdk234*`):
 
 | | c16 | c24 |
@@ -231,7 +232,7 @@ AgentX, accept length fixed at 3.76, 256K-capped corpus, one hour a point, 0 err
 | output tok/s per chip (32 chips) | 12.50 - 12.60 | 17.41 |
 | TPOT p50 | 23.3 ms | 23.5 ms |
 | ITL mean / p90 | 23.7 / 24.4 - 25.5 ms | 24.4 / 26.1 ms |
-| TTFT p50 / mean / p90 | 1.90 / 3.2 - 3.3 / 7.4 - 7.8 s | - / 11.0 / 20.5 s |
+| TTFT p50 / mean / p90 | 1.72 / 3.04 / 7.27 s | - / 11.0 / 20.5 s |
 
 At c24 the TTFT is the wait for one of the 16 decode slots.
 
@@ -241,10 +242,16 @@ Decode (c16): one step is ~87 ms for 16 requests x 7 rows; ~82 ms of it is the k
 
 Prefill, device time of one forward (rank 0, `HY4CP_TIMING=1`), idle:
 
-| program | fixed (no real tokens) | + tokens | + context |
+| 4096-token chunk, new tokens | prior 0 | prior 40K | prior 100K |
 |---|---|---|---|
-| 4096-token chunk | ~0.52 s | +0.10 s at 3000 tokens | +0.15 s at 100K context |
-| 16384-token chunk | - | 1.29 s at 15000 tokens | +0.19 s at 100K context |
+| 1 | 351 ms | 446 ms | 522 ms |
+| 300 | 372 ms | 467 ms | 543 ms |
+| 2048 | 425 ms | 569 ms | 644 ms |
+| 4096 | 556 ms | 625 ms | 702 ms |
+
+A 16384-token chunk (15000 tokens, prior 0) takes 1.24 s. The indexer computes only the query tiles and row blocks that
+hold a computed row, and each TP rank only the tile of its own rows (`HY4CP_IDX_LIVE_TILES`, `HY4CP_IDX_LIVE_ROWS`,
+on by default; results are byte-identical to the full scan, which took 70-150 ms more per 4096 forward).
 
 TTFT at c16 (balancer receipt to first chunk; `tools/ttft/`): front end (parse, tokenize, dispatch) 3 %, scheduler poll
 4 %, queue behind other requests' forwards 60 %, the request's own forwards 28 %, hand-off and first decode step 5 %.

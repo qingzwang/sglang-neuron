@@ -24,6 +24,9 @@ CTX=${CTX:-262144}
 export HY4CP_CTX_BUCKETS=${HY4CP_CTX_BUCKETS:-262144} HY4CP_CHUNKS=${HY4CP_CHUNKS:-4096} \
   HY4CP_LIVE_GATHER=${HY4CP_LIVE_GATHER:-1} HY4CP_MAP=${HY4CP_MAP:-nki_tp} HY4CP_LINEAR=${HY4CP_LINEAR:-xla} \
   HY4CP_TIMING=${HY4CP_TIMING:-0}
+# the indexer computes only the query tiles / row blocks that hold a computed row, and each TP rank only the tile of
+# its own rows (byte-identical results; =0 restores the full scan)
+export HY4CP_IDX_LIVE_TILES=${HY4CP_IDX_LIVE_TILES:-1} HY4CP_IDX_LIVE_ROWS=${HY4CP_IDX_LIVE_ROWS:-1}
 export NEURON_RT_EXEC_TIMEOUT=600 NEURON_RT_EXPERIMENTAL_CC_CONTROL_FLOW_ENABLE=1 NEURON_RT_IO_RING_CACHE_SIZE=4
 export NEURON_RT_DBG_ENFORCE_RDH_LOCAL_HANDSHAKE=1 NEURON_RT_DBG_ENFORCE_RDH_GLOBAL_HANDSHAKE=1
 # the device sampler (the prefill samples each request's first token): AgentX's top-k / top-p, else greedy

@@ -74,6 +74,26 @@ Measured gains
     two-tile loop body 0.13 s. The head-by-head scoring order removed 1.1 s,
     and the four-tile loop body with separate address scalars 0.3 s. These
     four changes give bitwise the same result as the kernel before each change.
+
+Rows that need no selection (optional, both off by default)
+    A row with the canonical result (an early or an invalid row) needs no
+    scan and no selection. ``live_tiles=True``: the kernel runs the query
+    tiles up to the last tile that holds a row with a computed result, and
+    writes the canonical rows of the tiles after it. With ``own_tile`` (the
+    caller reads the rows of one query tile only) the kernel runs that tile
+    if it holds a row with a computed result, and writes the canonical rows
+    of every other tile. ``live_rows=True``: a
+    query tile whose rows ``32 .. 127`` (or ``64 .. 127``) are all canonical
+    runs the selection of its first 32 (or 64) rows only. The kernel has one
+    copy of the selection for each of the three cases, and runtime flags
+    choose one. The rows with a computed result get the same instructions on
+    the same data, so the output is bitwise the same.
+
+    Both programs run the same runtime loops. On device, two programs that
+    ran different numbers of zero-or-one-iteration loops did not finish.
+    A loop body that can run zero times leaves its result in HBM: on device,
+    an SBUF tensor that such bodies wrote in parts lost columns to other
+    tensors of the later bodies.
 """
 
 import math
@@ -148,6 +168,11 @@ LOOP_SUFFIXES = {4: ("", "_b", "_c", "_d"), 2: ("_pa", "_pb"), 1: ("_t",)}
 # INT32 columns between the address scalars of two tile positions (64 bytes).
 SCALAR_SPACING = 16
 
+# ``live_rows``: rows of one block of a query tile, and the leading blocks
+# that each copy of the selection computes.
+SELECTION_BLOCK_ROWS = 32
+SELECTION_CASE_BLOCKS = (1, 2, 4)
+
 KERNEL_NAME = "indexer_prefill_topk"
 
 
@@ -165,6 +190,9 @@ def indexer_prefill_topk(
     query_valid: nl.NkiTensor,
     valid_context_size: nl.NkiTensor,
     query_lower: nl.NkiTensor,
+    live_tiles: bool = False,
+    live_rows: bool = False,
+    own_tile: nl.NkiTensor = None,
 ) -> nl.NkiTensor:
     """Select the top-2048 key positions of each query row (LNC2, Trn2).
 
@@ -176,6 +204,14 @@ def indexer_prefill_topk(
         query_valid: INT32 ``[Qi]`` values, exactly zero or one.
         valid_context_size: INT32 ``[1]`` runtime Kvalid prefix.
         query_lower: INT32 ``[Qi]`` first eligible key of each row.
+        live_tiles: Skip the query tiles after the last tile that holds a
+            row with a computed result. The output is the same.
+        live_rows: In a query tile, skip the selection of the rows
+            ``32 .. 127`` or ``64 .. 127`` when they hold no row with a
+            computed result. The output is the same.
+        own_tile: INT32 ``[1]``, with ``live_tiles``: the one query tile
+            whose rows the caller reads. The rows of the other tiles get
+            ``lower + 0 .. 2047``, also the rows with a computed result.
 
     Returns:
         INT32 ``[Qi, 2048]`` key positions. Early and invalid rows get
@@ -237,6 +273,13 @@ def indexer_prefill_topk(
         buffer=nl.private_hbm,
     )
 
+    final_hbm = None
+    if live_rows:
+        # The owned rows of the selection copy that ran (see the module docstring).
+        final_hbm = nl.ndarray(
+            (P_MAX // LNC_PROGRAMS, TOP_K), dtype=nl.int32, buffer=nl.private_hbm
+        )
+
     q_flat = q_idx.reshape((query_size, QUERY_ROW_WIDTH))
     query_positions_2d = query_positions.reshape((query_size, 1))
     query_valid_2d = query_valid.reshape((query_size, 1))
@@ -254,7 +297,24 @@ def indexer_prefill_topk(
     nisa.memset(dst=query_row_offset, value=0)
     query_row_register = nisa.register_alloc()
     tile_count_sbuf = nl.ndarray((1, 1), dtype=nl.int32, buffer=nl.sbuf)
-    nisa.memset(dst=tile_count_sbuf, value=query_size // P_MAX)
+    kernel_assert(
+        own_tile is None or live_tiles, "own_tile needs live_tiles=True"
+    )
+    first_tile_sbuf = None
+    if live_tiles:
+        if own_tile is not None:
+            first_tile_sbuf = nl.ndarray((1, 1), dtype=nl.int32, buffer=nl.sbuf)
+        _live_tile_range(
+            first_tile_sbuf=first_tile_sbuf,
+            end_tile_sbuf=tile_count_sbuf,
+            query_positions=query_positions,
+            query_valid=query_valid,
+            query_lower=query_lower,
+            own_tile=own_tile,
+            name=name,
+        )
+    else:
+        nisa.memset(dst=tile_count_sbuf, value=query_size // P_MAX)
     tile_count_register = nisa.register_alloc()
     nisa.register_load(dst=tile_count_register, src=tile_count_sbuf)
 
@@ -276,13 +336,203 @@ def indexer_prefill_topk(
             cand_positions_hbm=cand_positions_hbm,
             consts=consts,
             name=name,
+            final_hbm=final_hbm,
         )
         nisa.tensor_scalar(
             dst=query_row_offset, data=query_row_offset, op0=nl.add, operand0=P_MAX
         )
 
-    nl.fori_loop(0, tile_count_register, _query_tile, step=1)
+    def _canonical_tiles(tag: str):
+        def body(_):
+            _write_canonical_tile(
+                query_lower_2d=query_lower_2d,
+                output=output,
+                query_row_offset=query_row_offset,
+                query_row_register=query_row_register,
+                program_id=program_id,
+                name=f"{name}_{tag}",
+            )
+            nisa.tensor_scalar(
+                dst=query_row_offset,
+                data=query_row_offset,
+                op0=nl.add,
+                operand0=P_MAX,
+            )
+
+        return body
+
+    first_tile = 0
+    if first_tile_sbuf is not None:
+        # The tiles before the own tile: the caller does not read them.
+        first_tile = nisa.register_alloc()
+        nisa.register_load(dst=first_tile, src=first_tile_sbuf)
+        nl.fori_loop(0, first_tile, _canonical_tiles("before"), step=1)
+    nl.fori_loop(first_tile, tile_count_register, _query_tile, step=1)
+    if live_tiles:
+        # The tiles after the last tile that runs.
+        all_tiles_register = nisa.register_alloc(query_size // P_MAX)
+        nl.fori_loop(
+            tile_count_register, all_tiles_register, _canonical_tiles("after"), step=1
+        )
     return output
+
+
+def _live_groups(
+    positions_i32: nl.NkiTensor,
+    valid_i32: nl.NkiTensor,
+    lower_i32: nl.NkiTensor,
+    groups: int,
+    group_rows: int,
+) -> nl.NkiTensor:
+    """Return FP32 ``[1, groups]``: 1.0 for a row group in which a row has a computed result.
+
+    The inputs are INT32 ``[1, groups * group_rows]`` on one partition. A row
+    is canonical by the rule of ``_row_state`` (``qpos - lower < 2048`` or an
+    invalid row). Such a row gets ``lower + 0 .. 2047`` in the output without
+    a use of its selection.
+    """
+    rows = groups * group_rows
+    local_i32 = nl.ndarray((1, rows), dtype=nl.int32, buffer=nl.sbuf)
+    nisa.tensor_tensor(
+        dst=local_i32, data1=positions_i32, data2=lower_i32, op=nl.subtract
+    )
+    canonical_f32 = nl.ndarray((1, rows), dtype=nl.float32, buffer=nl.sbuf)
+    nisa.tensor_scalar(dst=canonical_f32, data=local_i32, op0=nl.less, operand0=TOP_K)
+    invalid_f32 = nl.ndarray((1, rows), dtype=nl.float32, buffer=nl.sbuf)
+    nisa.tensor_scalar(dst=invalid_f32, data=valid_i32, op0=nl.equal, operand0=0)
+    nisa.tensor_tensor(
+        dst=canonical_f32, data1=canonical_f32, data2=invalid_f32, op=nl.maximum
+    )
+    # The count of canonical rows of each group (exact in FP32).
+    count_f32 = nl.ndarray((1, groups), dtype=nl.float32, buffer=nl.sbuf)
+    nisa.tensor_reduce(
+        dst=count_f32,
+        op=nl.add,
+        data=canonical_f32.ap(
+            pattern=[[canonical_f32.strides[0], 1], [group_rows, groups], [1, group_rows]],
+            offset=0,
+        ),
+        axis=2,
+    )
+    live_f32 = nl.ndarray((1, groups), dtype=nl.float32, buffer=nl.sbuf)
+    nisa.tensor_scalar(
+        dst=live_f32, data=count_f32, op0=nl.less, operand0=float(group_rows)
+    )
+    return live_f32
+
+
+def _live_tile_range(
+    first_tile_sbuf: nl.NkiTensor,
+    end_tile_sbuf: nl.NkiTensor,
+    query_positions: nl.NkiTensor,
+    query_valid: nl.NkiTensor,
+    query_lower: nl.NkiTensor,
+    own_tile: nl.NkiTensor,
+    name: str,
+) -> None:
+    """Write the query tiles to run as INT32 ``[1, 1]`` values ``first`` and ``end`` (exclusive).
+
+    Without ``own_tile``, ``first`` is 0 (not written) and ``end`` is one plus
+    the last tile that holds a row with a computed result. With ``own_tile``
+    the range is that tile if it holds such a row. An empty range has
+    ``first = end = 0``.
+    """
+    query_size = query_positions.shape[0]
+    tiles = query_size // P_MAX
+    rows_i32 = []
+    for src, tag in (
+        (query_positions, "positions"),
+        (query_valid, "valid"),
+        (query_lower, "lower"),
+    ):
+        row_i32 = nl.ndarray((1, query_size), dtype=nl.int32, buffer=nl.sbuf)
+        nisa.dma_copy(
+            dst=row_i32,
+            src=src.reshape((1, query_size)),
+            dge_mode=nisa.dge_mode.hwdge,
+            name=f"{name}_live_tiles_{tag}",
+        )
+        rows_i32.append(row_i32)
+    live_f32 = _live_groups(
+        positions_i32=rows_i32[0],
+        valid_i32=rows_i32[1],
+        lower_i32=rows_i32[2],
+        groups=tiles,
+        group_rows=P_MAX,
+    )
+    tile_number_f32 = nl.ndarray((1, tiles), dtype=nl.float32, buffer=nl.sbuf)
+    if own_tile is not None:
+        # live = live and (tile == own): at most one tile. first = that tile.
+        own_i32 = nl.ndarray((1, 1), dtype=nl.int32, buffer=nl.sbuf)
+        nisa.dma_copy(
+            dst=own_i32,
+            src=own_tile.reshape((1, 1)),
+            dge_mode=nisa.dge_mode.hwdge,
+            name=f"{name}_own_tile",
+        )
+        own_f32 = nl.ndarray((1, 1), dtype=nl.float32, buffer=nl.sbuf)
+        nisa.tensor_copy(dst=own_f32, src=own_i32)
+        nisa.iota(dst=tile_number_f32, pattern=[[1, tiles]], offset=0, channel_multiplier=0)
+        is_own_f32 = nl.ndarray((1, tiles), dtype=nl.float32, buffer=nl.sbuf)
+        nisa.tensor_scalar(
+            dst=is_own_f32, data=tile_number_f32, op0=nl.equal, operand0=own_f32
+        )
+        nisa.tensor_tensor(dst=live_f32, data1=live_f32, data2=is_own_f32, op=nl.multiply)
+        nisa.tensor_tensor(
+            dst=is_own_f32, data1=tile_number_f32, data2=live_f32, op=nl.multiply
+        )
+        first_f32 = nl.ndarray((1, 1), dtype=nl.float32, buffer=nl.sbuf)
+        nisa.tensor_reduce(dst=first_f32, op=nl.maximum, data=is_own_f32, axis=1)
+        nisa.tensor_copy(dst=first_tile_sbuf, src=first_f32)
+    # end = max over the tiles of (tile + 1) * live.
+    nisa.iota(dst=tile_number_f32, pattern=[[1, tiles]], offset=1, channel_multiplier=0)
+    nisa.tensor_tensor(
+        dst=tile_number_f32, data1=tile_number_f32, data2=live_f32, op=nl.multiply
+    )
+    end_f32 = nl.ndarray((1, 1), dtype=nl.float32, buffer=nl.sbuf)
+    nisa.tensor_reduce(dst=end_f32, op=nl.maximum, data=tile_number_f32, axis=1)
+    nisa.tensor_copy(dst=end_tile_sbuf, src=end_f32)
+
+
+def _write_canonical_tile(
+    query_lower_2d: nl.NkiTensor,
+    output: nl.NkiTensor,
+    query_row_offset: nl.NkiTensor,
+    query_row_register,
+    program_id: int,
+    name: str,
+) -> None:
+    """Write ``lower + 0 .. 2047`` to the owned rows of one query tile."""
+    nisa.register_load(dst=query_row_register, src=query_row_offset)
+    owned = P_MAX // LNC_PROGRAMS
+    owned_row_start = 0 if program_id == 0 else owned
+    lower_i32 = nl.ndarray((owned, 1), dtype=nl.int32, buffer=nl.sbuf)
+    _load_query_metadata_group(
+        dst=lower_i32,
+        src=query_lower_2d,
+        query_row_offset=query_row_register,
+        input_row_start=owned_row_start,
+        output_row_start=0,
+        row_count=owned,
+        row_width=1,
+        dma_name=f"{name}_canonical_lower",
+    )
+    lower_f32 = nl.ndarray((owned, 1), dtype=nl.float32, buffer=nl.sbuf)
+    nisa.tensor_copy(dst=lower_f32, src=lower_i32)
+    canonical = nl.ndarray((owned, TOP_K), dtype=nl.int32, buffer=nl.sbuf)
+    nisa.iota(dst=canonical, pattern=[[1, TOP_K]], offset=0, channel_multiplier=0)
+    nisa.tensor_scalar(dst=canonical, data=canonical, op0=nl.add, operand0=lower_f32)
+    nisa.dma_copy(
+        dst=output.ap(
+            pattern=[[TOP_K, owned], [1, TOP_K]],
+            offset=owned_row_start * TOP_K,
+            scalar_offset=query_row_register,
+            indirect_dim=0,
+        ),
+        src=canonical,
+        dge_mode=nisa.dge_mode.hwdge,
+        name=f"{name}_canonical_output",
+    )
 
 
 def _validate_inputs(
@@ -442,8 +692,13 @@ def _process_query_tile(
     cand_positions_hbm: nl.NkiTensor,
     consts: dict,
     name: str,
+    final_hbm: nl.NkiTensor = None,
 ) -> None:
-    """Load one query tile, run pass 1 and the selection, and write the owned rows."""
+    """Load one query tile, run pass 1 and the selection, and write the owned rows.
+
+    ``final_hbm`` (``live_rows``): INT32 ``[64, 2048]`` HBM rows. The copy of
+    the selection that runs writes its owned rows there.
+    """
     nisa.register_load(dst=query_row_register, src=query_row_offset)
     rows = P_MAX
     owned = P_MAX // LNC_PROGRAMS
@@ -512,15 +767,63 @@ def _process_query_tile(
         scratch=scratch,
         name=name,
     )
-    final_i32 = _select(
-        tiles=tiles,
-        scratch=scratch,
-        cand_values_hbm=cand_values_hbm,
-        cand_positions_hbm=cand_positions_hbm,
-        program_id=program_id,
-        consts=consts,
-        name=name,
-    )
+    if final_hbm is None:
+        final_i32 = _select(
+            tiles=tiles,
+            scratch=scratch,
+            cand_values_hbm=cand_values_hbm,
+            cand_positions_hbm=cand_positions_hbm,
+            program_id=program_id,
+            consts=consts,
+            name=name,
+        )
+    else:
+        # The flags are loaded here, after the pass-1 loops (see ``_row_state``
+        # on a tensor that lives across loops that can run zero times).
+        case_i32 = _selection_cases(
+            query_positions_2d=query_positions_2d,
+            query_valid_2d=query_valid_2d,
+            query_lower_2d=query_lower_2d,
+            query_row_offset=query_row_register,
+            name=name,
+        )
+        case_register = nisa.register_alloc()
+        for case, blocks in enumerate(SELECTION_CASE_BLOCKS):
+
+            def _selection_case(_, case=case, blocks=blocks):
+                _select(
+                    tiles=tiles,
+                    scratch=scratch,
+                    cand_values_hbm=cand_values_hbm,
+                    cand_positions_hbm=cand_positions_hbm,
+                    program_id=program_id,
+                    consts=consts,
+                    name=f"{name}_b{blocks}",
+                    blocks=blocks,
+                    final_hbm=final_hbm,
+                )
+
+            nisa.register_load(dst=case_register, src=case_i32[0:1, case : case + 1])
+            nl.fori_loop(0, case_register, _selection_case, step=1)
+        final_i32 = nl.ndarray(
+            (P_MAX // LNC_PROGRAMS, TOP_K), dtype=nl.int32, buffer=nl.sbuf
+        )
+        nisa.dma_copy(
+            dst=final_i32,
+            src=final_hbm,
+            dge_mode=nisa.dge_mode.hwdge,
+            name=f"{name}_final_load",
+        )
+        # The output state of the owned rows from new loads: the selection
+        # loops can run zero times between ``row_state`` and here.
+        row_state = _owned_output_state(
+            query_positions_2d=query_positions_2d,
+            query_valid_2d=query_valid_2d,
+            query_lower_2d=query_lower_2d,
+            query_row_offset=query_row_register,
+            owned_input_row_start=owned_input_row_start,
+            name=name,
+        )
     _write_owned_rows(
         final_i32=final_i32,
         row_state=row_state,
@@ -529,6 +832,110 @@ def _process_query_tile(
         program_id=program_id,
         name=name,
     )
+
+
+def _selection_cases(
+    query_positions_2d: nl.NkiTensor,
+    query_valid_2d: nl.NkiTensor,
+    query_lower_2d: nl.NkiTensor,
+    query_row_offset,
+    name: str,
+) -> nl.NkiTensor:
+    """Return INT32 ``[1, 3]``: exactly one 1, at the case of ``SELECTION_CASE_BLOCKS`` to run.
+
+    Block ``b`` is the tile rows ``[32 b, 32 b + 32)``. The cases select the
+    first 1, 2 or 4 blocks. A case is valid when every row of the other
+    blocks is canonical. The flag is set for the smallest valid case. Both
+    programs read the same rows, so they run the same case.
+    """
+    rows_i32 = []
+    for src, tag in (
+        (query_positions_2d, "positions"),
+        (query_valid_2d, "valid"),
+        (query_lower_2d, "lower"),
+    ):
+        row_i32 = nl.ndarray((1, P_MAX), dtype=nl.int32, buffer=nl.sbuf)
+        nisa.dma_copy(
+            dst=row_i32,
+            src=src.ap(
+                pattern=[[1, 1], [1, P_MAX]],
+                offset=0,
+                scalar_offset=query_row_offset,
+                indirect_dim=1,
+            ),
+            dge_mode=nisa.dge_mode.hwdge,
+            name=f"{name}_live_rows_{tag}",
+        )
+        rows_i32.append(row_i32)
+    blocks = P_MAX // SELECTION_BLOCK_ROWS
+    live_f32 = _live_groups(
+        positions_i32=rows_i32[0],
+        valid_i32=rows_i32[1],
+        lower_i32=rows_i32[2],
+        groups=blocks,
+        group_rows=SELECTION_BLOCK_ROWS,
+    )
+    # full = live[2] or live[3]; half = live[1] and not full; one = neither.
+    case_f32 = nl.ndarray((1, len(SELECTION_CASE_BLOCKS)), dtype=nl.float32, buffer=nl.sbuf)
+    full = case_f32[0:1, 2:3]
+    half = case_f32[0:1, 1:2]
+    one = case_f32[0:1, 0:1]
+    nisa.tensor_tensor(
+        dst=full, data1=live_f32[0:1, 2:3], data2=live_f32[0:1, 3:4], op=nl.maximum
+    )
+    nisa.tensor_tensor(dst=half, data1=live_f32[0:1, 1:2], data2=full, op=nl.greater)
+    nisa.tensor_tensor(dst=one, data1=full, data2=half, op=nl.add)
+    nisa.tensor_scalar(dst=one, data=one, op0=nl.equal, operand0=0.0)
+    case_i32 = nl.ndarray((1, len(SELECTION_CASE_BLOCKS)), dtype=nl.int32, buffer=nl.sbuf)
+    nisa.tensor_copy(dst=case_i32, src=case_f32)
+    return case_i32
+
+
+def _owned_output_state(
+    query_positions_2d: nl.NkiTensor,
+    query_valid_2d: nl.NkiTensor,
+    query_lower_2d: nl.NkiTensor,
+    query_row_offset,
+    owned_input_row_start: int,
+    name: str,
+) -> nl.NkiTensor:
+    """Return FP32 ``[64, 3]``: columns 1 and 2 of ``_row_state`` for the owned rows, from new loads."""
+    owned = P_MAX // LNC_PROGRAMS
+    loaded = []
+    for src, tag in (
+        (query_positions_2d, "positions"),
+        (query_valid_2d, "valid"),
+        (query_lower_2d, "lower"),
+    ):
+        column_i32 = nl.ndarray((owned, 1), dtype=nl.int32, buffer=nl.sbuf)
+        _load_query_metadata_group(
+            dst=column_i32,
+            src=src,
+            query_row_offset=query_row_offset,
+            input_row_start=owned_input_row_start,
+            output_row_start=0,
+            row_count=owned,
+            row_width=1,
+            dma_name=f"{name}_output_{tag}",
+        )
+        loaded.append(column_i32)
+    positions_i32, valid_i32, lower_i32 = loaded
+    state = nl.ndarray((owned, 3), dtype=nl.float32, buffer=nl.sbuf)
+    nisa.tensor_copy(dst=state[0:owned, 2:3], src=lower_i32)
+    local_position_i32 = nl.ndarray((owned, 1), dtype=nl.int32, buffer=nl.sbuf)
+    nisa.tensor_tensor(
+        dst=local_position_i32, data1=positions_i32, data2=lower_i32, op=nl.subtract
+    )
+    early_f32 = nl.ndarray((owned, 1), dtype=nl.float32, buffer=nl.sbuf)
+    nisa.tensor_scalar(
+        dst=early_f32, data=local_position_i32, op0=nl.less, operand0=TOP_K
+    )
+    invalid_f32 = nl.ndarray((owned, 1), dtype=nl.float32, buffer=nl.sbuf)
+    nisa.tensor_scalar(dst=invalid_f32, data=valid_i32, op0=nl.equal, operand0=0)
+    nisa.tensor_tensor(
+        dst=state[0:owned, 1:2], data1=early_f32, data2=invalid_f32, op=nl.maximum
+    )
+    return state
 
 
 def _load_query_group(
@@ -1159,8 +1566,29 @@ def _select(
     program_id: int,
     consts: dict,
     name: str,
+    blocks: int = None,
+    final_hbm: nl.NkiTensor = None,
 ) -> nl.NkiTensor:
-    """Stage 1, program merge, exchange and final merge. Returns INT32 [64, 2048] owned rows."""
+    """Stage 1, program merge, exchange and final merge. Returns INT32 [64, 2048] owned rows.
+
+    ``blocks`` with ``final_hbm`` (``live_rows``): select only the tile rows
+    ``[0, 32 blocks)`` and write the owned rows among them to ``final_hbm``.
+    The other rows of the result and of ``final_hbm`` hold stale data. The
+    caller gives a ``blocks`` for which those rows are canonical.
+    """
+    if blocks is None:
+        layout_groups = tuple(range(ROW_GROUPS))
+    else:
+        # Tile rows [8 g, 8 g + 8) are layout group g of program 0 and layout
+        # group (g + 8) % 16 of program 1.
+        shift = 0 if program_id == 0 else OWNED_GROUPS
+        layout_groups = tuple(
+            sorted(
+                (group + shift) % ROW_GROUPS
+                for group in range(blocks * SELECTION_BLOCK_ROWS // GROUP_ROWS)
+            )
+        )
+    owned_groups = tuple(group for group in layout_groups if group < OWNED_GROUPS)
     rows = tiles["rows"]
     cand_columns = cand_values_hbm.shape[1]
     segment_register = nisa.register_alloc()
@@ -1201,8 +1629,8 @@ def _select(
     def _segment(_):
         nisa.register_load(dst=segment_offset_register, src=segment_offset_i32)
         nisa.register_load(dst=result_offset_register, src=result_offset_i32)
-        for group in range(ROW_GROUPS):
-            buf = group % 2
+        for index, group in enumerate(layout_groups):
+            buf = index % 2
             # Partition 16 g' + c of the snake holds row 8 group + g',
             # keys [2048 c, 2048 c + 2048) of segment s.
             nisa.dma_copy(
@@ -1317,11 +1745,16 @@ def _select(
         nl.ndarray((P_MAX, cand_columns), dtype=nl.float32, buffer=nl.sbuf)
         for _ in range(2)
     ]
+    if len(layout_groups) < ROW_GROUPS:
+        # The exchange sends the columns of every peer-owned group. Define
+        # the columns of the groups that this copy does not select.
+        nisa.memset(dst=results_values, value=NEG_FILL)
+        nisa.memset(dst=results_positions, value=0.0)
     merge_values = nl.ndarray((P_MAX, TOP_K), dtype=nl.bfloat16, buffer=nl.sbuf)
     merge_slots = nl.ndarray((P_MAX, TOP_K), dtype=nl.uint32, buffer=nl.sbuf)
     work = _LookupWork()
-    for group in range(ROW_GROUPS):
-        buf = group % 2
+    for index, group in enumerate(layout_groups):
+        buf = index % 2
         row0 = group * P_MAX
         nisa.dma_copy(
             dst=cand_v[buf],
@@ -1387,7 +1820,9 @@ def _select(
     pair_v = nl.ndarray((P_MAX, 2 * RESULT_COLUMNS), dtype=nl.bfloat16, buffer=nl.sbuf)
     pair_p = nl.ndarray((P_MAX, 2 * RESULT_COLUMNS), dtype=nl.float32, buffer=nl.sbuf)
     rows_i32 = nl.ndarray((GROUP_ROWS, TOP_K), dtype=nl.int32, buffer=nl.sbuf)
-    for group in range(OWNED_GROUPS):
+    # With ``final_hbm`` the rows go to HBM and the returned tensor is not written.
+    final_rows = final_i32 if final_hbm is None else final_hbm
+    for group in owned_groups:
         column0 = group * RESULT_COLUMNS
         nisa.tensor_copy(
             dst=pair_v[0:P_MAX, 0:RESULT_COLUMNS],
@@ -1419,7 +1854,7 @@ def _select(
         )
         # Row g of the group is on partition g of rows_i32.
         nisa.dma_copy(
-            dst=final_i32[group * GROUP_ROWS : (group + 1) * GROUP_ROWS, 0:TOP_K],
+            dst=final_rows[group * GROUP_ROWS : (group + 1) * GROUP_ROWS, 0:TOP_K],
             src=rows_i32,
             dge_mode=nisa.dge_mode.hwdge,
             name=f"{name}_final_rows_{group}",

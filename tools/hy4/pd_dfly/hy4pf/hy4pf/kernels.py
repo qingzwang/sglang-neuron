@@ -75,9 +75,15 @@ def make_kernels(indexer=True, attention=True, moe=True, linear=True, live_gathe
 
         ik = _wrap(indexer_prefill_topk)
 
-        def run_indexer(q, k8, w, qpos, qvalid, vcs):
+        def run_indexer(q, k8, w, qpos, qvalid, vcs, live_tiles=False, live_rows=False, own_tile=None):
+            # live_tiles / live_rows (layer.py: HY4CP_IDX_LIVE_TILES / HY4CP_IDX_LIVE_ROWS): the kernel skips the
+            # query tiles / the row blocks without a computed row; own_tile ([1] int): the one 128-row tile whose
+            # selections the caller reads. Without them the kernel call is the old one
+            live = {k: True for k, on in (("live_tiles", live_tiles), ("live_rows", live_rows)) if on}
+            if own_tile is not None:
+                live["own_tile"] = own_tile.reshape(1).to(torch.int32)
             return ik[LNC](q, k8, w.to(torch.float32), qpos.to(torch.int32), qvalid.to(torch.int32),
-                           vcs.reshape(1).to(torch.int32), torch.zeros_like(qpos, dtype=torch.int32))
+                           vcs.reshape(1).to(torch.int32), torch.zeros_like(qpos, dtype=torch.int32), **live)
 
         k.indexer = run_indexer
     if attention:

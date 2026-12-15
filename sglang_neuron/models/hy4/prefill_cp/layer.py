@@ -54,6 +54,15 @@ LINEAR_XLA = _os.environ.get("HY4CP_LINEAR", "xla") == "xla"
 # the context gathers in pieces of this many tokens (Kernels.extras ctx_gather / key_gather: HY4CP_LIVE_GATHER=1), only
 # the pieces that hold a live position of the step: a big context bucket costs what its live context costs
 PIECE_TOKENS = int(_os.environ.get("HY4CP_PIECE_TOKENS", "16384"))
+# the indexer's work on rows whose selection is not computed (padding rows, and rows with fewer than index_topk prior
+# positions: both get the canonical first index_topk positions), in the programs whose 128-row query tiles are not
+# split over the TP group (a 4096-token chunk: 2 tiles a CP index, every TP rank scores both). Same selections, bit
+# for bit, of the rows a rank reads. HY4CP_IDX_LIVE_TILES=1: the kernel skips a tile without a computed row, and each
+# TP rank's kernel scores only the tile that holds the rank's own query rows (the kernel call keeps its shapes: the
+# other tile's rows of the rank's selection are the canonical ones, and no rank reads them);
+# HY4CP_IDX_LIVE_ROWS=1: inside a tile the kernel skips the selection of the 32-row blocks past the last computed row
+IDX_LIVE_TILES = _os.environ.get("HY4CP_IDX_LIVE_TILES", "0") == "1"
+IDX_LIVE_ROWS = _os.environ.get("HY4CP_IDX_LIVE_ROWS", "0") == "1"
 
 
 def context_pieces(ctx_pages: int, kern=None) -> int:
@@ -675,6 +684,14 @@ def attention_block(layer: CPDecoderLayer, config: Hy4Config, streams, st, sel, 
             back = back.reshape(-1)
         qi = q_cnt // split
         part = (lambda v: v.index_select(0, pick)) if split > 1 else (lambda v: v)
+        live = {}
+        if split == 1 and kern.indexer is not None and not IDX_BF16 and "index" not in _ABLATE:
+            live = {k: True for k, on in (("live_tiles", IDX_LIVE_TILES), ("live_rows", IDX_LIVE_ROWS)) if on}
+            r4 = q_cnt // comm.tp
+            if IDX_LIVE_TILES and q_cnt > 128 and 128 % r4 == 0:
+                # this rank's query block [t Q / TP, (t + 1) Q / TP) lies in one tile; the attention below and the
+                # shared layers after this one read no other row of this rank's selection
+                live["own_tile"] = torch.div(st["t"] * r4, 128, rounding_mode="trunc")
         # this rank's query rows only (idim ** -0.5 inside the score's relu: the kernel's form)
         iw = (part(xa).float() @ attn.idx_w.float()) * (ih ** -0.5)
         if IDX_BF16:
@@ -685,7 +702,7 @@ def attention_block(layer: CPDecoderLayer, config: Hy4Config, streams, st, sel, 
         elif kern.indexer is not None:
             sel = kern.indexer(part(iq).contiguous(), keys.clamp(-240.0, 240.0).to(torch.float8_e4m3fn).contiguous(),
                                iw.contiguous(), part(st["pos"]).contiguous(), part(st["real_cp"]).contiguous(),
-                               st["vcs"])
+                               st["vcs"], **live)
         else:
             sel = _index_torch(part(iq), keys * (idim ** -0.5), iw, part(st["pos"]), part(st["real_cp"]),
                                st["vcs"], cfg.index_topk)
