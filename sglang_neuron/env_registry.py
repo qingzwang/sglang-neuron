@@ -92,6 +92,9 @@ KNOBS: dict = {
     "SGLANG_NEURON_HICACHE_VERIFY": DEBUG,
     # the HBM the recurrent-state radix checkpoint store leaves free (mem_cache/state_checkpoint_pool.RESERVE_ENV)
     "SGLANG_NEURON_STATE_CKPT_RESERVE_GB": CONFIG,
+    # the HTTP server's /metrics (sglang_patches/metrics_off_loop): the exposition's cache age, and upstream's route
+    "SGLANG_NEURON_METRICS_CACHE_S": CONFIG,
+    "SGLANG_NEURON_METRICS_ON_LOOP": CONFIG,
     # the in-flight bound (backend.device_io), which the giga-kernel decode's result lag takes as its lag
     "SGLANG_NEURON_MAX_INFLIGHT_LAUNCHES": CONFIG,
     # no Neuron device: the CPU tests run the torch paths
