@@ -55,11 +55,14 @@ LINEAR_XLA = _os.environ.get("HY4CP_LINEAR", "xla") == "xla"
 # the pieces that hold a live position of the step: a big context bucket costs what its live context costs
 PIECE_TOKENS = int(_os.environ.get("HY4CP_PIECE_TOKENS", "16384"))
 # the indexer's work on rows whose selection is not computed (padding rows, and rows with fewer than index_topk prior
-# positions: both get the canonical first index_topk positions), in the programs whose 128-row query tiles are not
-# split over the TP group (a 4096-token chunk: 2 tiles a CP index, every TP rank scores both). Same selections, bit
-# for bit, of the rows a rank reads. HY4CP_IDX_LIVE_TILES=1: the kernel skips a tile without a computed row, and each
-# TP rank's kernel scores only the tile that holds the rank's own query rows (the kernel call keeps its shapes: the
-# other tile's rows of the rank's selection are the canonical ones, and no rank reads them);
+# positions: both get the canonical first index_topk positions). The kernel calls keep their shapes and the rows a
+# rank reads keep their selections, bit for bit.
+# HY4CP_IDX_LIVE_TILES=1: the kernel skips the tiles after the last one with a computed row. Where the 128-row query
+# tiles are not split over the TP group (a 4096-token chunk: 2 tiles a CP index, every TP rank scores both), each TP
+# rank's kernel also scores only the tile that holds the rank's own query rows (the other tile's rows of the rank's
+# selection are the canonical ones, and no rank reads them). Where they are split (a 16384-token chunk: 8 tiles, rank
+# t scores tiles t and t + 4), every tile has one scorer already: a chunk of at most 8192 real tokens leaves every
+# rank's second tile, and the ranks past the last real tile both, without a computed row.
 # HY4CP_IDX_LIVE_ROWS=1: inside a tile the kernel skips the selection of the 32-row blocks past the last computed row
 IDX_LIVE_TILES = _os.environ.get("HY4CP_IDX_LIVE_TILES", "0") == "1"
 IDX_LIVE_ROWS = _os.environ.get("HY4CP_IDX_LIVE_ROWS", "0") == "1"
@@ -685,10 +688,10 @@ def attention_block(layer: CPDecoderLayer, config: Hy4Config, streams, st, sel, 
         qi = q_cnt // split
         part = (lambda v: v.index_select(0, pick)) if split > 1 else (lambda v: v)
         live = {}
-        if split == 1 and kern.indexer is not None and not IDX_BF16 and "index" not in _ABLATE:
+        if kern.indexer is not None and not IDX_BF16 and "index" not in _ABLATE:
             live = {k: True for k, on in (("live_tiles", IDX_LIVE_TILES), ("live_rows", IDX_LIVE_ROWS)) if on}
             r4 = q_cnt // comm.tp
-            if IDX_LIVE_TILES and q_cnt > 128 and 128 % r4 == 0:
+            if split == 1 and IDX_LIVE_TILES and q_cnt > 128 and 128 % r4 == 0:
                 # this rank's query block [t Q / TP, (t + 1) Q / TP) lies in one tile; the attention below and the
                 # shared layers after this one read no other row of this rank's selection
                 live["own_tile"] = torch.div(st["t"] * r4, 128, rounding_mode="trunc")

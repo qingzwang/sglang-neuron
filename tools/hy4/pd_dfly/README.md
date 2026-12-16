@@ -221,7 +221,7 @@ Accuracy (greedy unless noted):
 | GSM8K (1319) | 96.36 % |
 | MMLU-Pro (1000) | 84.80 % |
 | AIME 2025 (30) | 76.67 % |
-| AIME 2025 x8, T 0.9 (240) | 72.50 % |
+| AIME 2025 x8, T 0.9 (240) | 70.0 - 72.5 % (two runs) |
 
 AgentX, accept length fixed at 3.76, 256K-capped corpus, one hour a point, 0 errors (c24 measured before the indexer
 change of section 8)
@@ -232,7 +232,7 @@ change of section 8)
 | output tok/s per chip (32 chips) | 12.50 - 12.60 | 17.41 |
 | TPOT p50 | 23.3 ms | 23.5 ms |
 | ITL mean / p90 | 23.7 / 24.4 - 25.5 ms | 24.4 / 26.1 ms |
-| TTFT p50 / mean / p90 | 1.72 / 3.04 / 7.27 s | - / 11.0 / 20.5 s |
+| TTFT p50 / mean / p90 | 1.72 / 2.98 - 3.04 / 6.96 - 7.27 s | - / 11.0 / 20.5 s |
 
 At c24 the TTFT is the wait for one of the 16 decode slots.
 
@@ -249,9 +249,10 @@ Prefill, device time of one forward (rank 0, `HY4CP_TIMING=1`), idle:
 | 2048 | 425 ms | 569 ms | 644 ms |
 | 4096 | 556 ms | 625 ms | 702 ms |
 
-A 16384-token chunk (15000 tokens, prior 0) takes 1.24 s. The indexer computes only the query tiles and row blocks that
-hold a computed row, and each TP rank only the tile of its own rows (`HY4CP_IDX_LIVE_TILES`, `HY4CP_IDX_LIVE_ROWS`,
-on by default; results are byte-identical to the full scan, which took 70-150 ms more per 4096 forward).
+A 16384-token chunk takes 0.93 s at 4097 tokens, 1.03 s at 8192 and 1.24 s at 15000 (prior 0). The indexer computes
+only the query tiles and row blocks that hold a computed row, and in the 4096 program each TP rank only the tile of
+its own rows (`HY4CP_IDX_LIVE_TILES`, `HY4CP_IDX_LIVE_ROWS`, on by default; results are byte-identical to the full
+scan, which took 70-150 ms more per 4096 forward and ~70 ms more per 16384 forward of up to 8192 tokens).
 
 TTFT at c16 (balancer receipt to first chunk; `tools/ttft/`): front end (parse, tokenize, dispatch) 3 %, scheduler poll
 4 %, queue behind other requests' forwards 60 %, the request's own forwards 28 %, hand-off and first decode step 5 %.

@@ -20,11 +20,11 @@
     "name": "hicache"
   },
   "allocated_cpu_dram_gb": 449,
-  "num_requests_total": 1830,
-  "num_requests_successful": 1654,
+  "num_requests_total": 1834,
+  "num_requests_successful": 1658,
   "request_accounting": {
-    "records_total": 1830,
-    "records_profiled": 1654,
+    "records_total": 1834,
+    "records_profiled": 1658,
     "records_dropped_total": 176,
     "records_warmup_dropped": 176,
     "records_error_dropped": 0,
@@ -57,143 +57,143 @@
   "request_metrics": {
     "qps": {
       "window_seconds": 1,
-      "samples": 3605,
-      "mean": 0.45853,
+      "samples": 3604,
+      "mean": 0.45977,
       "p50": 0.0,
       "p75": 1,
       "p90": 1,
       "p95": 2,
-      "std": 0.7123
+      "std": 0.69666
     },
     "latency": {
       "ttft": {
-        "mean": 3.04195,
-        "p50": 1.71776,
-        "p75": 3.64405,
-        "p90": 7.26843,
-        "p95": 9.30337,
-        "std": 3.12173
+        "mean": 2.98154,
+        "p50": 1.72025,
+        "p75": 3.40282,
+        "p90": 6.9633,
+        "p95": 9.59578,
+        "std": 3.09189
       },
       "e2el": {
-        "mean": 23.51476,
-        "p50": 10.9427,
-        "p75": 21.35407,
-        "p90": 50.87906,
-        "p95": 94.79768,
-        "std": 44.86347
+        "mean": 23.42457,
+        "p50": 10.50515,
+        "p75": 21.05158,
+        "p90": 50.43244,
+        "p95": 94.35539,
+        "std": 44.81538
       },
       "itl": {
-        "mean": 0.02385,
-        "p50": 0.0234,
-        "p75": 0.02383,
-        "p90": 0.02435,
-        "p95": 0.02482,
-        "std": 0.00354
+        "mean": 0.02388,
+        "p50": 0.02338,
+        "p75": 0.02386,
+        "p90": 0.02445,
+        "p95": 0.02497,
+        "std": 0.00396
       },
       "tpot": {
-        "mean": 0.02385,
-        "p50": 0.0234,
-        "p75": 0.02383,
-        "p90": 0.02435,
-        "p95": 0.02482,
-        "std": 0.00354
+        "mean": 0.02388,
+        "p50": 0.02338,
+        "p75": 0.02386,
+        "p90": 0.02445,
+        "p95": 0.02497,
+        "std": 0.00396
       },
       "intvty": {
-        "mean": 41.92941,
-        "p50": 42.73846,
-        "p75": 41.96362,
-        "p90": 41.06683,
-        "p95": 40.29679,
-        "std": 2.46022
+        "mean": 41.86804,
+        "p50": 42.76483,
+        "p75": 41.90529,
+        "p90": 40.90738,
+        "p95": 40.05539,
+        "std": 2.49417
       },
       "e2e_norm_intvty": {
-        "mean": 22.52756,
-        "p50": 33.04802,
-        "p75": 25.36946,
-        "p90": 15.31312,
-        "p95": 11.16528,
-        "std": 9.87362
+        "mean": 21.46292,
+        "p50": 33.25892,
+        "p75": 25.21318,
+        "p90": 16.51689,
+        "p95": 11.12748,
+        "std": 9.75348
       },
       "full_response_itl": {
-        "mean": 0.02385,
-        "p50": 0.0234,
-        "p75": 0.02383,
-        "p90": 0.02436,
-        "p95": 0.02482,
-        "std": 0.00356
+        "mean": 0.02389,
+        "p50": 0.02339,
+        "p75": 0.02387,
+        "p90": 0.02445,
+        "p95": 0.02497,
+        "std": 0.00399
       },
       "full_response_intvty": {
-        "mean": 41.92085,
-        "p50": 42.73645,
-        "p75": 41.95584,
-        "p90": 41.05485,
-        "p95": 40.29118,
-        "std": 2.46698
+        "mean": 41.85854,
+        "p50": 42.75739,
+        "p75": 41.89916,
+        "p90": 40.89716,
+        "p95": 40.04722,
+        "std": 2.5008
       }
     },
     "tokens": {
       "input": {
-        "mean": 98184.69347,
-        "p50": 90604.5,
-        "p75": 126603,
-        "p90": 176070.4,
-        "p95": 200069.05,
-        "std": 53326.42304
+        "mean": 98206.47527,
+        "p50": 90499.5,
+        "p75": 126794,
+        "p90": 176141.1,
+        "p95": 200212.65,
+        "std": 53388.09614
       },
       "output_actual": {
-        "mean": 884.79323,
+        "mean": 883.49638,
         "p50": 289.5,
-        "p75": 744.5,
-        "p90": 2071.6,
-        "p95": 3993.95,
-        "std": 1942.99134
+        "p75": 742.5,
+        "p90": 2068.4,
+        "p95": 3990.55,
+        "std": 1940.84031
       },
       "output_expected": {
-        "mean": 1630.88109,
-        "p50": 617,
-        "p75": 1946,
+        "mean": 1627.62411,
+        "p50": 608,
+        "p75": 1935.5,
         "p90": 4154,
-        "p95": 5921.7,
-        "std": 2753.62886
+        "p95": 5915.7,
+        "std": 2750.80609
       }
     },
     "throughput": {
       "input": {
-        "tokens_per_second": 44836.93615
+        "tokens_per_second": 44965.91203
       },
       "output": {
-        "tokens_per_second": 404.0489
+        "tokens_per_second": 404.52751
       },
       "total": {
-        "tokens_per_second": 45240.98506
+        "tokens_per_second": 45370.43954
       },
-      "duration_seconds": 3621.95763,
+      "duration_seconds": 3621.10605,
       "per_gpu": {
-        "total_tput_tps": 1413.78078,
-        "output_tput_tps": 12.62653,
-        "input_tput_tps": 1401.15425
+        "total_tput_tps": 1417.82624,
+        "output_tput_tps": 12.64148,
+        "input_tput_tps": 1405.18475
       }
     },
     "cache": {
-      "theoretical_cache_hit_rate": 0.95975
+      "theoretical_cache_hit_rate": 0.95973
     }
   },
   "server_metrics": {
     "present": true,
     "adapter": "sglang",
-    "metric_count": 98,
+    "metric_count": 99,
     "cache": {
-      "gpu_cache_hit_rate": 0.83966,
-      "cpu_cache_hit_rate": 0.11472,
-      "external_cache_hit_rate": 0.11472,
-      "overall_cache_hit_rate": 0.95438,
+      "gpu_cache_hit_rate": 0.83757,
+      "cpu_cache_hit_rate": 0.11662,
+      "external_cache_hit_rate": 0.11662,
+      "overall_cache_hit_rate": 0.95419,
       "prefix_cache_hits": null,
       "prefix_cache_queries": null,
       "external_prefix_cache_hits": null,
       "external_prefix_cache_queries": null,
       "cached_tokens_by_source": {
-        "device": 273188864,
-        "host": 37325824
+        "device": 273698816,
+        "host": 38108160
       },
       "frontend_cache_hit_rate": null,
       "router_kv_hit_rate": null,
@@ -217,16 +217,16 @@
       "bandwidth_cpu_to_gpu_bytes_per_second": null
     },
     "tokens": {
-      "prompt_total": 325356425,
-      "generation_total": 1465106,
-      "requests_completed": 1654,
+      "prompt_total": 326775586,
+      "generation_total": 1478541,
+      "requests_completed": 1658,
       "prompt_by_source": {
-        "gpu_cache_hit": 273188864,
-        "cpu_or_external_cache_hit": 37325824,
-        "computed": 7432798,
+        "gpu_cache_hit": 273698816,
+        "cpu_or_external_cache_hit": 38108160,
+        "computed": 7467921,
         "raw": {
-          "device": 273188864,
-          "host": 37325824
+          "device": 273698816,
+          "host": 38108160
         }
       }
     },
