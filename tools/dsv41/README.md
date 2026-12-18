@@ -792,6 +792,24 @@ c16 decode log: 0 experts dropped in 108,800 launches (variants e4 / e8 / e16 34
 Accuracy through the pair's front end (real acceptance, depth 1; run `v2fev`): **GSM8K 96.89**, **MMLU-Pro standard
 1,000 85.60**, **AIME 2025 x8 pooled 74.17** (runs 74.17 / 74.58 / 73.75); release: 97.27 / 85.10 / 72.92.
 
+### Re-test from a clean clone of this branch
+
+A fresh clone of this branch, installed on both nodes by the steps above (TP-sliced expert store rebuilt, no switch set):
+
+| | re-test `v2cagx` (c16, 1 h) | measured `v2fagx` (c16, 1 h) |
+|---|---|---|
+| TTFT mean / p50 / p90 / p95 | 0.824 / 0.604 / 1.435 / 1.967 s | 0.885 / 0.634 / 1.628 / 2.308 s |
+| interactivity (full response) p50 / p90 | 98.91 / 88.76 tok/s/user | 99.31 / 88.93 |
+| TPOT p50 / p90 | 10.1 / 11.3 ms | 10.1 / 11.2 ms |
+| output throughput / per accelerator total | 566.7 / 2460 tok/s | 565.4 / 2454 |
+| decode period a call | 33.94 ms | 33.9 ms |
+
+Accuracy on two fresh pairs of the clean install: GSM8K 96.97 / 97.04, MMLU-Pro standard 1,000 84.60 / 84.80, AIME 2025
+x8 pooled 71.25 / 72.36 (measured build 96.89 / 85.60 / 74.17). No difference against the measured build is significant
+(MMLU-Pro paired McNemar p 0.13 / 0.24, AIME per-question t -1.58 / -1.45); two repeats of the same install already
+differ on 36 of the 1,000 MMLU-Pro items. With touched-only experts a request's output depends on the other requests of
+its batch, so greedy evals vary run to run at the item level. 0 request errors and 0 experts dropped in every run.
+
 ### The device programs are the measured build's
 
 Host only, the way the port onto the public nki-library was proven: rank 0's target programs of the three variants
@@ -807,8 +825,8 @@ the measured runs) and in the text of the MoE counter log line.
 - Queued launches only under synthetic acceptance (the AgentX benchmark mode). With real acceptance (evals,
   serving real traffic) the accept count needs the step's readback, the core falls back to depth 1 and logs
   `FALLBACK`; real-acceptance serving gets the expert and attention gains only.
-- TTFT p90 slightly up at c16 (1.628 s against 1.377 s for the release hour; the prefill engine is unchanged and
-  the TTFT p90 of one build varies by ~0.15 s between hours): not attributed.
+- TTFT p90 at c16 varies between hours: 1.628 s in the measured hour, 1.435 s in the re-test hour (release hour
+  1.377 s); the prefill engine is unchanged.
 - The shipped size tables are larger than the cost optimum on the served loads (the region is entered in 0-4 % of
   the layer-calls; the cost model puts the optimum near 10 %): a refit from `DSV41_MOE_TOUCHED_LOG` data is
   estimated at -0.45 ms a step on AgentX, not measured.

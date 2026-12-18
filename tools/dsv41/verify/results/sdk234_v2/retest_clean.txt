@@ -1,0 +1,7 @@
+# Re-test of this branch (4c61440) from a fresh clone, PD pair SDK 2.34, no switch set; summaries only
+v2cagx (c16, 1 h, AL 3.51): TTFT mean / p50 / p90 / p95 0.824 / 0.604 / 1.435 / 1.967 s; intvty (full_response) p50 / p90 98.91 / 88.76 tok/s/user; TPOT p50 / p90 10.1 / 11.3 ms; e2el p50 / p90 4.05 / 23.02 s; output 566.7 tok/s; per GPU total 2460 / output 17.71 tok/s; VALID, 0 / 2,148 errors
+v2cagx decode log: period 33.94 ms a call, 5.39 decoding requests on average, variants e4 / e8 / e16 34 / 58 / 8 %, region entry 2.76 % of layer-calls, 0 experts dropped, non-canonical 0
+evals run 1 (v2cev): MMLU-Pro 1,000 84.60; GSM8K 1,319 96.97; AIME 2025 x8 pooled 720 71.25 (72.50 / 69.58 / 71.67)
+evals run 2 (v2cev2): MMLU-Pro 1,000 84.80; GSM8K 1,319 97.04; AIME 2025 x8 pooled 720 72.36 (73.75 / 70.83 / 72.50)
+paired vs the measured build (v2fev): MMLU-Pro only-measured / only-clean 23 / 13 (p 0.13) and 22 / 14 (p 0.24); clean run 1 vs run 2 17 / 19 (p 0.87); AIME per-question t -1.58 / -1.45
+all runs: 0 request errors, 0 experts dropped; real AL MMLU-Pro 3.57, GSM8K 4.31, AIME 3.13
