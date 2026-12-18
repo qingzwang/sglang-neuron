@@ -1,7 +1,9 @@
 #!/bin/bash
 # build_stores.sh [store dir] (decode node): build the decode GK's weight stores from the checkpoint, node-local:
-# attn (+ the FP8 attention codes and scales the release reads, attn_fp8), moe, dspark. Weights and everything derived
-# from them stay on the node. ~10 min; ~550 GB.
+# attn (+ the FP8 attention codes and scales the release reads, attn_fp8), moe, dspark, and the TP-sliced routed-expert
+# store of the touched-only experts (moe_ts, read with DSV41_MOE_SPARSE=1, the default; 17-19 min, 544 GB). Weights and
+# everything derived from them stay on the node. ~30 min; ~1.1 TB. SKIP_TS=1: without moe_ts (then serve with
+# DSV41_MOE_SPARSE=0).
 HERE=$(cd "$(dirname "$0")" && pwd)
 source $HERE/node_env.sh decode || exit 1
 mkdir -p $TMPDIR
@@ -18,5 +20,9 @@ python -m dsv41gk.store_moe $S/moe $(seq 0 39) --workers 48 || { echo "EXIT=1 mo
 echo "MOE_DONE $(date)"
 python -m dsv41gk.store_dspark $S/dspark --workers 16 || { echo "EXIT=1 dspark"; exit 1; }
 echo "DSPARK_DONE $(date)"
+if [ "${SKIP_TS:-0}" != 1 ]; then
+  python -m dsv41gk.store_moe_ts $S/moe_ts --workers 20 || { echo "EXIT=1 moe_ts"; exit 1; }
+  echo "MOE_TS_DONE $(date)"
+fi
 du -sh $S/*
 echo "EXIT=0"
