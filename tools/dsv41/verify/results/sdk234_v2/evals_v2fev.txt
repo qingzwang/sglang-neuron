@@ -1,0 +1,6 @@
+# Evals through the PD front end, the v2 decode build, real acceptance (the queue falls back to depth 1: "decode
+# launches queued at depth 1 (FALLBACK: ...)"), one fresh pair (run v2fev), greedy no-think unless stated, 16 concurrent
+mmlupro (standard 1,000): 85.60 (856 / 1000), no answer 0.5 %, truncated 0.5 %, request errors 0
+gsm8k (1,319): 96.89 (1278 / 1319), no answer 0, truncated 0, request errors 0
+aime 2025 x8 (T 0.9, top_p 1.0), runs a / b / c: 74.17 / 74.58 / 73.75; pooled 720: 74.17 (534 / 720), errors 0, truncated 0
+# release (dsv41-trn2-pd-decode): GSM8K 97.27, MMLU-Pro 85.10, AIME x8 pooled 72.92

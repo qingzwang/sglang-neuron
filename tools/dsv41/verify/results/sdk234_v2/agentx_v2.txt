@@ -1,0 +1,13 @@
+# AgentX, 1M corpus, 1 h, acceptance length 3.51, PD pair SDK 2.34 (agentx/agx_ix.py summaries); the v2 decode build
+# (the default configuration of this branch: touched-only experts with the exact overflow region, rows-over-lanes
+# attention, W8A16 attention activations, queued launches at depth 2)
+v2fagx (c16): TTFT mean / p50 / p90 / p95 0.885 / 0.634 / 1.628 / 2.308 s; intvty (full_response) p50 / p90 99.31 / 88.93 tok/s/user; TPOT p50 / p90 10.1 / 11.2 ms; e2el p50 / p90 4.10 / 23.67 s; output 565.4 tok/s; per GPU total 2454 / output 17.67 tok/s
+v2fc8 (c8): <PLACEHOLDER: to be filled from the c8 1-hour point>
+<c24 run name> (c24): <PLACEHOLDER: to be filled from the c24 1-hour point>
+# release baseline (dsv41-trn2-pd-decode, c8agx, c16): TTFT mean / p50 / p90 / p95 0.829 / 0.592 / 1.377 / 2.198 s; intvty p50 / p90 65.86 / 62.28; TPOT p50 / p90 15.2 / 16.0 ms; output 483.2 tok/s; per GPU total 2042
+# v2fagx decode log (rank 0, 1,668 windows of 64 calls): 106,752 calls, period 33.9 ms a call (33.24 a launch), request-weighted 34.49 ms,
+#   call 30.52 ms, 5.37 decoding requests on average, AL 3.572, 566.4 tok/s; period by load: <= 4 requests 31.72 ms, 5-8 34.31, 9-12 37.43
+# queue: 108,867 launches, 2,145 release waits (= results discarded), 2,111 two-launch calls, 0 drains, non-canonical 0
+# experts: variants e4 / e8 / e16 34.2 / 58.7 / 7.1 % of 108,800 launches; 0 experts dropped
+# detectors: non-canonical 0, BAD_EVENT 0, out-of-vocabulary 0, lane-gather 0, tracebacks 0, execution timeouts 0; POINT VALID, client EXIT=0
+# start: weights resident 73 s; first queued launch of e4 / e8 / e16 42.1 / 47.7 / 56.3 s; "decode launches queued at depth 2"

@@ -66,8 +66,9 @@ reference activations and compile caches are built on each node.
     `engram.py`); the chat template `hf/chat_template.jinja` of the same repository under each role's run directory
     (`$PF_ROOT/hf/`, `$DEC_ROOT/hf/`);
   - `DSV41_REF`: a directory holding `kernel.py` (`tools/dsv41/ref` itself, or a copy);
-  - `DSV41_STORE`: the decode's weight stores (`attn`, `attn_fp8`, `moe`, `dspark`): `pd/build_stores.sh`, ~10 min,
-    ~550 GB. Both roles read the variable (the prefill needs it set, not the stores);
+  - `DSV41_STORE`: the decode's weight stores (`attn`, `attn_fp8`, `moe`, `dspark`, and `moe_ts`, the TP-sliced
+    routed-expert store of the touched-only experts: "Decode v2"): `pd/build_stores.sh`, ~30 min, ~1.1 TB (`moe_ts`
+    alone 17-19 min, 544 GB). Both roles read the variable (the prefill needs it set, not the stores);
   - prefill: `DSV41CP_ENGRAM_TOKEN_MAP`, the Engram token map (`pd/build_token_map.sh`, ~1 min, tokenizer-derived:
     129280 entries, compressed vocabulary 99092; when the variable is unset the engine reads
     `$DSV41_STORE/engram_token_map.npy`), and `DSV41PF_WCACHE`, the engine's weight cache directory (built from the
@@ -153,6 +154,7 @@ the old value gives the old path.
 | `DSV41_LATE_DRAFTS=1` | decode (this branch): the drafter's drafts are read at the next step (before any admit / release), not inside the step; token-identical |
 | `DSV41_IDX_CAND_COMPACT=1`, `DSV41_IDX_CAND_FP32=1` | decode (this branch): index layers 24-36 score only layer 20's candidate keys, on every slot, top-512 cut on FP32 scores; not bitwise (`0` restores the full-length scan) |
 | `DSV41_IDX_ROW8=1` (`DSV41_IDX_ROW8_UT=2`) | decode (this branch, "Decode step"): the full-length scan of the index source layers (2 / 8 / 14 / 20) with the 8 rows on 8 partitions, one score write a lane tile, 8 sub-chunks a loop iteration; bitwise (`0` restores the per-group scan loop) |
+| `DSV41_MOE_SPARSE=1`, `DSV41_MOE_SIZES=exact`, `DSV41_ATTN_NOAQ=1`, `DSV41_ATTN_ROWLANE=1`, `DSV41_QUEUE_DEPTH=2` | decode (branch `dsv41-trn2-pd-decode-v2`, "Decode v2"): touched-only routed experts with the overflow region (needs the TP-sliced store), W8A16 attention activations, rows over lanes, queued launches under synthetic acceptance (with `TORCH_NEURONX_ENABLE_STREAMS=1`, set by `pd/serve_pd.sh`); not bitwise (accepted on the evals) |
 
 Already the release value in the release sources (unchanged): `DSV41CP_BOUNDED_REPLAY=1`, `DSV41CP_BOUNDED_TAIL=1`,
 `DSV41CP_EG_PREFETCH=1`, `DSV41CP_TAIL_RT=1`, `DSV41CP_SINGLE=1`, `DSV41CP_MAXP=1048576`, `DSV41CP_KV8_REC=1`,
@@ -557,6 +559,20 @@ step is one device call over all slots, and that boundary is where the poll alre
 over one step (56.6 ms). Streaming the first token before admission would put output out before the KV is admitted. So
 this branch leaves it as it is.
 
+### PD pair on SDK 2.34: decode v2 (2026-12-18)
+
+Expected of a clean install of branch `dsv41-trn2-pd-decode-v2` with no switch set, the TP-sliced store built
+(measured on the pair with the device programs of this checkout; "Decode v2"):
+
+| check | expected |
+|---|---|
+| decode start | `variant e4 / e8 / e16 ... first queued launch` ~42 / 48 / 56 s; `decode launches queued at depth 2` with AL 3.51, `at depth 1 (FALLBACK: ...)` with real acceptance |
+| GSM8K / MMLU-Pro (standard 1,000) / AIME x8 pooled | 96.89 / 85.60 / 74.17 |
+| AgentX c16, 3600 s, AL 3.51: TTFT mean / p50 / p90 / p95 | 0.885 / 0.634 / 1.628 / 2.308 s |
+| interactivity p50 / p90; TPOT p50 / p90 | 99.31 / 88.93 tok/s/user; 10.1 / 11.2 ms |
+| output throughput; decode period a call | 565.4 tok/s; 33.9 ms |
+| decode log | 0 experts dropped; non-canonical, BAD_EVENT, lane-gather, out-of-vocabulary 0 |
+
 ### PD pair on SDK 2.34: this branch (decode step, 2026-12-12 / 12-13)
 
 Expected of a clean install of this branch with no switch set (measured on the pair with the same code; "Decode step").
@@ -641,7 +657,7 @@ selection attended in a permuted slot order diverges at least as much (greedy, 1
 kept with all layers permuted, 7/16 with layers 24-39 permuted, 7/16 with R2).
 
 Tried and parked: the fused single-call step (`DSV41_FUSED=1`: out-of-vocab tokens from its device-built verify rows
-on the current build; not gated since 12-04); touched-only routed experts on a TP-sliced store (R4: no gain at c16);
+on the current build; not gated since 12-04); touched-only routed experts on a TP-sliced store (R4: no gain at c16 in that form; the selected-slot form is in "Decode v2");
 a two-variant R2 (the candidate program only for slots past 16K keys): chips that run different target programs in
 one call do not meet in the world collectives - the decode returned out-of-vocab tokens or stalled (execution
 timeout) on its first short request.
@@ -698,6 +714,107 @@ served program; 0 measured the same on both SDKs); the 8 rows with one tile-pair
 at 1M instead of -2.0); `DSV41_IDX_ROW8_UT=4` was not run (it scores more padding tiles at short context for an
 estimated -0.25 ms at 1M). With FP8 index keys or the re-rank the switch falls back to the per-group loop by
 construction. Summary: `verify/results/sdk234_decode/row8_pair.txt`.
+
+## Decode v2 (branch `dsv41-trn2-pd-decode-v2`, 2026-12-18)
+
+Five decode changes on top of `dsv41-trn2-pd-decode`, all on by default. The prefill engine and the hand-off are
+unchanged (no file of `dsv41cp` / `dsv41pf` is touched). Decode GK target program at 4 / 8 / 16 decoding requests
+(one node, 64 ranks, SDK 2.34, serving settings, synthetic AL 3.51): 42.7 / 42.7 / 42.8 ms before -> 29.0 / 31.3 /
+34.4 ms; with queued launches the period a call is 30.4 / 32.8 / 35.6 ms (host pause 3 ms a step) against a depth-1
+step of 34.0 / 36.5 / 40.2 ms.
+
+| change | where | effect (measured) |
+|---|---|---|
+| touched-only routed experts: every rank holds its 1/64 column slice of all 384 experts of a layer (TP-sliced store) and evaluates, per layer, a compiled number of expert slots chosen on the device from the live rows' routing (the experts with the largest summed live-row weight), whole 6-slot groups alternating between the two LNC2 cores, the shared expert ahead of the slots; one target program a size variant (`e4` / `e8` / `e16` for <= 4 / 8 / 16 decoding requests, picked by the worker from the live rows, the same on all 64 ranks); the touched experts beyond the compiled size run in one runtime region a layer (6 slots a trip, the same fp32 sums), so **no routed expert is ever dropped** | `dsv41gk/moe_sparse.py`, `moe_sizes.py`, `sizes/exact.json`, `moe.py`, `store_moe_ts.py`, `loaders.py`, `runtime_core.py` | the bulk of the gain: target -8 to -10 ms at 4-8 requests. Whole groups a core: -1.2 / -1.6 / -1.7 ms at 4 / 8 / 16 requests (bitwise to the split form). The region costs ~24 us a layer whether entered or not, ~46 us a trip; AgentX c16 enters it in 2.8 % of the layer-calls, GSM8K 0.02 % |
+| one gather destination tensor a layer (experts' weight tiles, the row loop's key tiles), idle slots' step metadata at position 4088 | `moe_sparse.py`, `attn_core.py`, `runtime_core.py` | past entry ~136 of the DGE address table an indirect gather is issued 4-7 us late (the slot loop ran 12 instead of 8 us a group from layer 9 on); a never-used slot read its one null key row 4,096 times a layer and the decoding chips waited for it at the dispatch all-gather (-1.1 ms at 8 of 16 requests, -1.7 ms before the other changes). Same values |
+| W8A16 attention activations: no FP8 activation fake-quant on the inputs of wq_a / wkv, wq_b, wo_a, wo_b (the record quantizations of the window / compressed / index keys stay); the attention runs the 6 rows a step can hold (rows 6-7 are pads) | `dsv41gk/attn_front.py`, `attn_core.py`, `dsv41_gk.py` | -1.4 to -1.5 ms target (SDK 2.34, dense experts). Changes outputs (16 chat prompts: 4 / 16 continuations identical against the reference's arithmetic): accepted on the evals below |
+| rows over lanes: after a chip all-gather of q, lane t attends row t with the chip's 64 heads on 64 partitions (one key gather, one softmax a lane instead of a loop over the rows), a second chip all-gather returns o to the head-group owners; the attention mixer's pieces in the collectives' waits | `attn_core.py` (`_rl_*`), `dsv41_gk.py` | -1.6 / -1.5 / -1.3 ms target at 4 / 8 / 16 requests; token-identical (same arithmetic per row and head) |
+| queued launches: under synthetic acceptance the next step (target + drafter) is launched before this step is read; its verify rows, carry and the drafter's block token are built on the device from the previous programs' buffers; the drafter's global arg-max gathers its (max, id) pairs through shared HBM | `dsv41gk/queue_core.py`, `queue_kernels.py`, `rows_device.py`, `dspark.py`, `runtime_core.py`, `dsv41serve/model.py` | -3.6 to -4.6 ms a call. The HBM arg-max: on SDK 2.34 the engine reads after the drafter's 64-rank SBUF all-gather could run before the gather had written its tile (wrong drafts on a fixed set of ranks, real AL 3.113 instead of 3.194); target tokens unchanged |
+
+### Switches of this branch
+
+The new paths are the defaults; no switch has to be set. `TORCH_NEURONX_ENABLE_STREAMS=1` (a platform setting: the
+queued launches' uploads go on a side stream) is exported by `pd/serve_pd.sh` for the decode role.
+
+| switch (default) | effect | off |
+|---|---|---|
+| `DSV41_MOE_SPARSE` (`1`) | touched-only routed experts (needs `$DSV41_STORE/moe_ts`, below); three target programs, ~1 min each at the first start (`DSv41 GK MOE_SPARSE: variant e16 (...) first queued launch 56.3 s`), +0.6 GB device memory a rank | `0`: the dense experts of `dsv41-trn2-pd-decode` (no TS store needed; the fallback) |
+| `DSV41_MOE_SIZES` (`exact`) | the size tables: a JSON file or a name under `dsv41gk/sizes/`; `exact` = e4 / e8 / e16, mean 79.8 / 124.0 / 182.6 slots a layer | - |
+| `DSV41_ATTN_NOAQ` (`1`) | W8A16 attention activations | `0` (with `DSV41_ATTN_ROWLANE=0`): the reference's FP8 activation fake-quant |
+| `DSV41_ATTN_ROWLANE` (`1`) | rows over lanes | `0`: each lane loops over the rows (as before) |
+| `DSV41_QUEUE_DEPTH` (`2`) | queued launches; synthetic acceptance only (`DSV41_SYNTHETIC_AL`); anything else runs at depth 1 and logs why | `1`: the depth-1 step |
+| `DSV41_QUEUE_CHECK` (`0`) | debug build: every launch's device-built rows, carry, embedding rows and block token are read back and compared with the host's (`QUEUE_CHECK` lines; must log none) | |
+| `DSV41_MOE_OVF_READ` (`1`), `DSV41_MOE_OVF_LOG_EVERY` (`512`) | rank 0 reads the per-layer (touched, region trips) of every launch and logs `DSv41 GK MOE_SPARSE: call ...` every N calls: variant, overflow-region layer-calls / trips / wrong trip counts, experts dropped (0 by construction) by variant | `0`: not read |
+| `DSV41_MOE_TOUCHED_LOG` (unset) | `<file>`: rank 0 writes one line a launch, `<launch> <variant> <40 touched counts>` (sizing data for a table refit) | |
+| `DSV41_MOE_EXACT_LOG` (unset) | `<dir>` (check runs): every rank appends its own per-layer (touched, trips) of both programs to `<dir>/r<rank>.txt`, `MOE_EXACT_DIFF` when the programs disagree (every rank then reads its counts: slower) | |
+
+Log lines a user sees: `DSv41 GK: DSV41_QUEUE_DEPTH=2 ignored, decode runs at depth 1: <reason>` at core
+construction and `decode launches queued at depth 2` (or `at depth 1 (FALLBACK: <reason>)`) after the warm-up; with
+queued launches, every 64 calls `DSv41 GK queue (depth 2): {launches, reads, discarded, release_waits, ...},
+non-canonical N, gather bad N`.
+
+Removed with this branch (tried, not adopted): `DSV41_DSPARK_ARGMAX_HBM` (the HBM gather is the only form), the
+experiment switches of the attention (`DSV41_ATTN_FRONT_HBM`, `_WIN_LATE`, `_RL_EARLY`, `_RL_SRC`, `_RL_MIX`,
+`_ROW6`, `_KG_ONE`) and of the experts (`DSV41_MOE_SP_WHOLE`,
+`_SP_EXACT`, `_SP_SHARED_FIRST`, `_SP_PREFETCH`, `_SP_HOOKS`, `_SP_TILES`, `_SP_PSUM2`, `_SP_XRING`, `_SP_DBG`,
+`DSV41_MOE_PICK` and its parameters, `DSV41_MOE_VARIANTS`, `DSV41_MOE_LIVE_LOG`, the drop-on-overflow size tables),
+`DSV41_QUEUE_REAL` / `DSV41_QUEUE_MODE` (queued launches under real acceptance), `DSV41_IDLE_POS`,
+`DSV41_SYNTHETIC_KEY`, `DSV41_STUDY_LAYERS`. The adopted forms are what these switches had in the measured build.
+
+### Deployment: the TP-sliced expert store
+
+`pd/build_stores.sh` builds it on the decode node after the dense stores (`python -m dsv41gk.store_moe_ts
+$DSV41_STORE/moe_ts --workers 20`: 17-19 min, 544 GB, ends `STORE_TS_DONE`; it converts the checkpoint's FP4 experts
+to E4M3 at one power-of-two scale a layer and projection exactly, and raises otherwise). The dense stores stay
+needed (drafter, attention, shared experts, head). An existing deployment adds it with that one command;
+`SKIP_TS=1 pd/build_stores.sh` skips it (then serve with `DSV41_MOE_SPARSE=0`). After the build the page cache holds
+~1 TB; if the decode then fails at start with `Failed to allocate HOST memory (4194304 bytes)`, run
+`sync; echo 1 > /proc/sys/vm/drop_caches; echo 1 > /proc/sys/vm/compact_memory` once. The prefill node is unchanged.
+One-core check of the expert kernel against the checkpoint: `tests/moe_sparse_unit.py`.
+
+### Results on the PD pair (SDK 2.34; summaries in `verify/results/sdk234_v2/`)
+
+AgentX, 1M corpus, 1 h, AL 3.51 (InferenceX aggregated results; VALID, 0 stalls, 0 errors):
+
+| | c16 `v2fagx` | c8 `v2fc8` | c24 `<run>` | release c16 `c8agx` |
+|---|---|---|---|---|
+| TTFT mean / p50 / p90 / p95 | 0.885 / 0.634 / 1.628 / 2.308 s | `<TBD>` | `<TBD>` | 0.829 / 0.592 / 1.377 / 2.198 s |
+| interactivity (full response) p50 / p90 | **99.31 / 88.93** tok/s/user | `<TBD>` | `<TBD>` | 65.86 / 62.28 |
+| TPOT p50 / p90 | 10.1 / 11.2 ms | `<TBD>` | `<TBD>` | 15.2 / 16.0 ms |
+| e2e latency p50 / p90 | 4.10 / 23.67 s | `<TBD>` | `<TBD>` | 5.71 / 35.72 s |
+| output throughput | 565.4 tok/s | `<TBD>` | `<TBD>` | 483.2 tok/s |
+| per accelerator total / output | 2454 / 17.67 tok/s | `<TBD>` | `<TBD>` | 2042 / 15.10 |
+| decode period a call (decode log) | 33.9 ms (5.4 decoding requests on average) | `<TBD>` | `<TBD>` | 48.98 ms (step) |
+
+c16 decode log: 0 experts dropped in 108,800 launches (variants e4 / e8 / e16 34 / 59 / 7 %), queue 108,867 launches,
+2,145 results discarded at a release, non-canonical / BAD_EVENT / out-of-vocabulary / lane-gather / timeouts 0.
+
+Accuracy through the pair's front end (real acceptance, depth 1; run `v2fev`): **GSM8K 96.89**, **MMLU-Pro standard
+1,000 85.60**, **AIME 2025 x8 pooled 74.17** (runs 74.17 / 74.58 / 73.75); release: 97.27 / 85.10 / 72.92.
+
+### The device programs are the measured build's
+
+Host only, the way the port onto the public nki-library was proven: rank 0's target programs of the three variants
+and the drafter program, as the serving core builds them, at depth 2 (AgentX) and depth 1 (evals), context 1M,
+traced from this branch with no switch set and from the measured v2 build (7d9a3eb) with its serving switches: the
+kernel IR before neuronx-cc is identical line for line in all 8 programs (344-458K lines a target program;
+`verify/results/sdk234_v2/programs_ir.txt`). The prefill packages are unchanged (`dsv41cp` / `dsv41pf` hashes as
+`dsv41-trn2-pd-decode`). The host code differs from the measured build only by removed paths (switches not set in
+the measured runs) and in the text of the MoE counter log line.
+
+### Known issues
+
+- Queued launches only under synthetic acceptance (the AgentX benchmark mode). With real acceptance (evals,
+  serving real traffic) the accept count needs the step's readback, the core falls back to depth 1 and logs
+  `FALLBACK`; real-acceptance serving gets the expert and attention gains only.
+- TTFT p90 slightly up at c16 (1.628 s against 1.377 s for the release hour; the prefill engine is unchanged and
+  the TTFT p90 of one build varies by ~0.15 s between hours): not attributed.
+- The shipped size tables are larger than the cost optimum on the served loads (the region is entered in 0-4 % of
+  the layer-calls; the cost model puts the optimum near 10 %): a refit from `DSV41_MOE_TOUCHED_LOG` data is
+  estimated at -0.45 ms a step on AgentX, not measured.
+- A request's output depends on the other live rows of its step (they enter the expert selection), so it repeats
+  only for an identical batch.
+- Top-p / top-k requests are not served under queued launches (synthetic acceptance only, a benchmark mode).
 
 ## Verifying a clean checkout
 

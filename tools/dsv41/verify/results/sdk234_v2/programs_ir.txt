@@ -1,0 +1,14 @@
+# Device programs of this branch's defaults against the measured v2 build (7d9a3eb) with its serving switches: host-only
+# trace of rank 0's programs as the serving core builds them (compile / _q_compile / the size variants), context 1M, SDK 2.34
+# (NKI 0.8), public nki-library pin + patch; kernel IR before neuronx-cc, source locations stripped. q = queued launches
+# (synthetic AL 3.51, the AgentX mode), d1 = depth 1 (real acceptance, the evals); target_0/1/2 = variants e4 / e8 / e16.
+q target_0: IR_IDENTICAL 344234 lines (source locations stripped)
+q target_1: IR_IDENTICAL 393022 lines (source locations stripped)
+q target_2: IR_IDENTICAL 458216 lines (source locations stripped)
+q dspark: IR_IDENTICAL 30637 lines (source locations stripped)
+d1 target_0: IR_IDENTICAL 343944 lines (source locations stripped)
+d1 target_1: IR_IDENTICAL 392732 lines (source locations stripped)
+d1 target_2: IR_IDENTICAL 457926 lines (source locations stripped)
+d1 dspark: IR_IDENTICAL 30545 lines (source locations stripped)
+control q/target_0 vs d1/target_0: IR_DIFFERENT first at line 2 of 2038+; 2001+ differing lines
+control q/target_0 vs q/target_1: IR_DIFFERENT first at line 2215 of 4371+; 2001+ differing lines

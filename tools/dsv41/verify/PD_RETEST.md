@@ -45,7 +45,7 @@ driver and from it on each node, or `scp`. Check the md5 on the node against the
     bash /tmp/sglang-neuron/tools/dsv41/verify/install_clean.sh /tmp/sglang-neuron-dsv41.tgz $T
 
 Expect `INSTALL_OK ... manifest files verified` and the four package hashes
-`dsv41cp 9f683e0e dsv41pf 121597c9 dsv41gk 0e633896 dsv41serve 748a606c` (identical on both nodes and to the
+`dsv41cp 9f683e0e dsv41pf 121597c9 dsv41gk e8c58828 dsv41serve bff131ff` (branch `dsv41-trn2-pd-decode-v2`; identical on both nodes and to the
 one-node gate). The target must not exist: a second install goes to a new directory (and a new path recompiles).
 Install the same way on the driver, or use `$REPO` there.
 
@@ -86,8 +86,9 @@ Check on each node (prints the role's environment or the first missing setting):
 
     bash -c "source $T/sglang-neuron/tools/dsv41/pd/node_env.sh prefill && echo ENV_OK"   # decode on the decode node
 
-The decode stores must include `attn_fp8` (the release decode reads it); `tools/dsv41/pd/build_stores.sh` builds all
-four if a store directory is missing.
+The decode stores must include `attn_fp8` (the release decode reads it) and `moe_ts` (the TP-sliced expert store
+of the touched-only experts, the default: 17-19 min, 544 GB); `tools/dsv41/pd/build_stores.sh` builds all five if a
+store directory is missing (`python -m dsv41gk.store_moe_ts $DSV41_STORE/moe_ts --workers 20` adds `moe_ts` alone).
 
 ## 4. Start (driver)
 
