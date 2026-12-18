@@ -44,6 +44,11 @@ _DMA = {"dge_mode": nisa.dge_mode.none}
 _PIPE_A = 12
 _PIPE_M = 13
 _PIPE_MP = 25
+# The Markov chain's (max, id) pairs of the 64 ranks are gathered through shared HBM (the MoE's LNC2 form), not by an
+# SBUF all-gather: on Neuron SDK 2.34 the engine reads that follow a 64-rank SBUF all-gather which is not the last
+# collective of its block can run before the gather has written the whole tile: on a fixed set of ranks the entries of
+# the sources that arrive last still held the tile's previous content, and the arg-max returned the 1e9 "no candidate"
+# value for some slots (the ranks' drafts disagreed; SDK 2.33 did not show it)
 
 
 def _sb(shape, dtype=nl.float32):
@@ -116,7 +121,16 @@ def _argmax_global(l: nl.NkiTensor, vocab_base_f: nl.NkiTensor, vocab_group: Rep
     nisa.tensor_scalar(dst=ixf, data=ixf, op0=nl.minimum, operand0=float(V_S - 1))
     nisa.tensor_tensor(dst=pair[0:R, 1:2], data1=ixf, data2=vocab_base_f, op=nl.add)
     allp = _sb((R, 64, 2))
-    ncc.all_gather(srcs=[pair], dsts=[allp.reshape((R, 128))], replica_group=vocab_group, collective_dim=1)
+    # both programs hold the same pair and write the same bytes; uint8-typed exchange buffers (an HBM all-gather
+    # of 32-bit words is not bit-exact, indexer._gather_lane_candidates_hbm); rank-major in HBM, slot-major in SBUF
+    own = nl.ndarray((R, 8), dtype=nl.uint8, buffer=nl.shared_hbm, name=unique_name("dspark_am_pair"))
+    nisa.dma_copy(dst=own.view(nl.float32), src=pair)
+    nisa.core_barrier(data=own, cores=(0, 1))
+    allh = nl.ndarray((64, R, 8), dtype=nl.uint8, buffer=nl.shared_hbm, name=unique_name("dspark_am_all"))
+    ncc.all_gather(srcs=[own.reshape((1, R * 8))], dsts=[allh.reshape((64, R * 8))], replica_group=vocab_group,
+                   collective_dim=0)
+    nisa.core_barrier(data=allh, cores=(0, 1))
+    nisa.dma_copy(dst=allp, src=allh.view(nl.float32).ap(pattern=[[2, R], [2 * R, 64], [1, 2]], offset=0))
     vals = _sb((R, 64))
     ids = _sb((R, 64))
     nisa.tensor_copy(dst=vals, src=allp[0:R, 0:64, 0])
