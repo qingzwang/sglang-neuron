@@ -242,7 +242,8 @@ class DSV41GKForCausalLM(NeuronModel):
         with stack._held_compiler_env(env):
             self.core.compile()
             # the first calls trace and compile both kernels (cold: minutes) and fix their IO buffers; all slots idle
-            for _ in range(2):
+            # (DSV41_MOE_SPARSE: one idle step a program variant, so every variant compiles under these flags)
+            for _ in range(self.core.warm_steps):
                 self.core.step()
         if rank == 0:
             logger.info("%s: kernels compiled and warm in %.0fs; idle step %s ms [md, hash+engram, upload, target, "

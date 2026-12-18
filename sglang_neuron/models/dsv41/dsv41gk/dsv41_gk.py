@@ -29,6 +29,7 @@ from dsv41gk.nk import reset_trace_names, unique_name
 from . import attn_core, attn_layer, engram, indexer, mhc, rows_device
 from .engram_kernel import engram_device
 from .head_sample import dsv41_head_tail
+from . import moe_sparse
 from .moe import dsv41_moe_decode_layer
 
 P_MAX = 128
@@ -198,6 +199,12 @@ def dsv41_decode_giga_kernel_trn2(
     eng_debug: bool = False,  # tests: the device engram rows / ids as extra outputs (after the logits)
     emit_logits: bool = False,  # the head's [128, V_s] fp32 logit shard as an extra output (platform sampler rows)
     cand_compact: bool = False,  # the candidate-user layers score only the candidate keys (indexer.idx_select_cand)
+    # ---- DSV41_MOE_SPARSE: touched-only routed experts (moe_sparse.py). moe_sizes = the 40 compiled slot counts of
+    # this program variant; tgu0_all / tgu1_all / tdn_all / tsc_all = this rank's TP-sliced store (store_moe_ts),
+    # moe_ctab the static selection table, moe_live [128, 1] fp32 per step: 1 on the rows of decoding requests. The
+    # dense routed weights (rgu_w_all, rgu_s_all, rd_w_all, rd_s_all) are then 1-element placeholders. One more
+    # output, LAST: [40, 4] fp32, per layer and program (experts touched by live rows, trips of the overflow region).
+    tgu0_all=None, tgu1_all=None, tdn_all=None, tsc_all=None, moe_ctab=None, moe_live=None, moe_sizes=None,
 ):
     """Returns (tokens [128, 1] uint32, state_r2 [3, 8, 1024] fp32, win_cache, comp_r2, comp_r1, idxk_r2, idxk_r1)."""
     if _reset:
@@ -273,6 +280,12 @@ def dsv41_decode_giga_kernel_trn2(
         dbg_pos = nl.ndarray((len(INDEX_SOURCES), ROWS, 16, 32), dtype=nl.int32, buffer=nl.shared_hbm,
                              name="o_dbg_pos")
         dbg_blk = nl.ndarray((ROWS, 16, 128), dtype=nl.int32, buffer=nl.shared_hbm, name="o_dbg_blk")
+    moe_touched = moe_consts = None
+    if moe_sizes is not None:
+        assert len(moe_sizes) == num_layers, "DSV41_MOE_SPARSE: one compiled size a layer"
+        moe_touched = nl.ndarray((num_layers, 4), dtype=nl.float32, buffer=nl.shared_hbm,
+                                 name="o_moe_touched")  # per program (touched, overflow-region trips)
+        moe_consts = moe_sparse.begin(moe_ctab, moe_live)
     for L in range(num_layers):
         cfg = layer_cfg(L, eps)
         if comp_r1.shape[0] // 8 <= 2048:  # <= 2048 blocks in all: every block is a candidate
@@ -411,10 +424,19 @@ def dsv41_decode_giga_kernel_trn2(
         x2_rows = _publish_rows_rs(x2, f"mlp_in_L{L}")
         if _ROWSPLIT:  # the MoE reads its own column half of both rows: half of it was written by the peer
             nisa.core_barrier(data=x2_rows, cores=(0, 1))
-        mlp_out = dsv41_moe_decode_layer(publish_affinities=debug_route,
+        moe_sp = None
+        if moe_sizes is not None:  # the layer's rows of the sliced store start at these row offsets
+            Ll = L % moe_sparse.LSPLIT
+            moe_sp = dict(size=int(moe_sizes[L]), layer=L, consts=moe_consts, tsc=tsc_all, touched=moe_touched[L:L + 1, 0:moe_touched.shape[1]],
+                          tgu=(tgu0_all if L < moe_sparse.LSPLIT else tgu1_all).view(nl.float8_e4m3),
+                          tdn=tdn_all.view(nl.float8_e4m3), gu_base=Ll * moe_sparse.E * 2 * moe_sparse.P,
+                          dn_base=L * moe_sparse.E * 2 * moe_sparse.SW)
+        mlp_out = dsv41_moe_decode_layer(publish_affinities=debug_route, sparse=moe_sp,
             x_shard=x2_rows, gamma=gamma_all[L], router_weights=router_w_all[L], router_bias=router_b_all[L],
-            routed_gate_up_weights=rgu_w_all.view(nl.float8_e4m3)[L], routed_gate_up_weights_scale=rgu_s_all[L],
-            routed_down_weights=rd_w_all.view(nl.float8_e4m3)[L], routed_down_weights_scale=rd_s_all[L],
+            routed_gate_up_weights=None if moe_sp else rgu_w_all.view(nl.float8_e4m3)[L],
+            routed_gate_up_weights_scale=None if moe_sp else rgu_s_all[L],
+            routed_down_weights=None if moe_sp else rd_w_all.view(nl.float8_e4m3)[L],
+            routed_down_weights_scale=None if moe_sp else rd_s_all[L],
             shared_gate_up_weights=sgu_w_all.view(nl.float8_e4m3)[L], shared_gate_up_weights_scale=sgu_s_all[L],
             shared_down_weights=sd_w_all.view(nl.float8_e4m3)[L], shared_down_weights_scale=sd_s_all[L],
             shared_affinities=shared_affinities, rank_id=rank_id, shared_rank_id=shared_rank_id,
@@ -491,4 +513,7 @@ def dsv41_decode_giga_kernel_trn2(
     if gbad is not None:
         nisa.core_barrier(data=gbad, cores=(0, 1))
         out = out + (gbad,)
+    if moe_touched is not None:  # the touched counts stay the LAST output
+        nisa.core_barrier(data=moe_touched, cores=(0, 1))
+        out = out + (moe_touched,)
     return out

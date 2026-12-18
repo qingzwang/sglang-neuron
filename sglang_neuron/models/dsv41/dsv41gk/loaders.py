@@ -56,13 +56,25 @@ def load_static(rank: int, ctx: int, layers: int):
              "shared_gate_up_weights": "sgu_w_all", "shared_gate_up_weights_scale": "sgu_s_all",
              "shared_down_weights": "sd_w_all", "shared_down_weights_scale": "sd_s_all"}
     per = [store_moe.load_rank(f"{STORE}/moe", L, rank, 64, 128) for L in range(layers)]
+    sparse = os.environ.get("DSV41_MOE_SPARSE", "1") == "1"
     for k, kn in names.items():
+        if sparse and kn in MOE_DENSE_ROUTED:  # touched-only routed experts: the dense routed weights are not loaded
+            t[kn] = torch.zeros(1, 1, dtype=torch.uint8 if kn.endswith("_w_all") else torch.float32)
+            continue
         arr = np.stack([np.asarray(p[k]) for p in per])
         is_bf16 = arr.dtype.name == "bfloat16"
         tt = torch.from_numpy(arr.view(np.uint16) if is_bf16 else arr)
         if is_bf16:
             tt = tt.view(torch.bfloat16)
         t[kn] = tt
+    if sparse:  # this rank's TP-sliced routed-expert store (store_moe_ts) and the selection's static table
+        from dsv41gk import moe_sparse, store_moe_ts
+        if layers != store_moe_ts.NL:
+            raise ValueError("DSV41_MOE_SPARSE needs the 40-layer store")
+        ts = store_moe_ts.load_rank(f"{STORE}/moe_ts", rank)
+        for n in ("tgu0", "tgu1", "tdn", "tsc"):
+            t[n + "_all"] = torch.from_numpy(np.ascontiguousarray(ts[n]))
+        t["moe_ctab"] = torch.from_numpy(moe_sparse.const_table())
     t["shared_affinities"] = torch.ones(128, 1, dtype=torch.bfloat16)
     t["rank_id"] = torch.tensor([[rank]], dtype=torch.int32).view(torch.uint32)
     t["shared_rank_id"] = torch.zeros(1, 1, dtype=torch.int32).view(torch.uint32)
@@ -94,6 +106,8 @@ def load_static(rank: int, ctx: int, layers: int):
     return t
 
 
+MOE_DENSE_ROUTED = ("rgu_w_all", "rgu_s_all", "rd_w_all", "rd_s_all")  # 1-element placeholders under DSV41_MOE_SPARSE
+MOE_SPARSE_WEIGHTS = ["tgu0_all", "tgu1_all", "tdn_all", "tsc_all", "moe_ctab"]  # DSV41_MOE_SPARSE: + these inputs
 D_STEP = ["main_hidden", "dwin_slot", "x_shard", "bwin_slot", "bwin_mask", "cos_m", "sin_m", "cos_b", "sin_b", "t_a"]
 D_WEIGHTS = ["d_attn_norm", "d_w1", "d_q_norm", "d_kv_norm", "d_wq_b", "d_sinks", "d_wo_a", "d_wo_b", "d_hc_attn_fn",
              "d_hc_attn_aff", "d_hc_ffn_fn", "d_hc_ffn_aff", "main_proj", "main_norm_w", "d_norm_w", "markov_embed",

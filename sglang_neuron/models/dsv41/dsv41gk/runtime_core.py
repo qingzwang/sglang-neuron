@@ -98,6 +98,16 @@ def _pack_layout(vals: dict):
     return entries, off
 
 
+def _variant_fn(k, name: str):
+    """The python function torch.compile gets for one size variant's kernel: its own code object. Dynamo keeps its
+    compiled entries per code object and stops at recompile_limit (8) entries: one shared lambda for all variants
+    would fail at the 9th program."""
+    def f(*x):
+        return k(*x)
+    f.__code__ = f.__code__.replace(co_name=f"dsv41_target_{name}")
+    return f
+
+
 def _shm_unlink(shm) -> None:
     try:
         shm.close()
@@ -197,6 +207,22 @@ class DSv41GKCore:
         # (A second, scan-only variant chosen by slot or by step was dropped: ranks that hold two loaded target
         # programs and run different ones in a call do not meet in the collectives.)
         self.cand_compact = os.environ.get("DSV41_IDX_CAND_COMPACT", "1") == "1"
+        # DSV41_MOE_SPARSE (default 1; 0: the dense experts, the program before this change): touched-only routed
+        # experts on the TP-sliced store (moe_sparse.py). One target program a VARIANT (moe_sizes.py: per-layer
+        # compiled slot counts, e4 / e8 / e16 for <= 24 / 48 / 128 live rows); every call runs ONE variant on all 64
+        # ranks, chosen from the number of live rows (identical on every rank: the slots' bookkeeping is), and gets
+        # the live-row mask as a step input. Ranks never run different variants in a call (they would not meet in
+        # the collectives: the two-variant failure of the candidate path).
+        self.moe_sparse = os.environ.get("DSV41_MOE_SPARSE", "1") == "1"
+        self._moe_variants, self._moe_fns, self._moe_warm = [], {}, set()
+        self._moe_t0 = None
+        self.moe_stats = {"calls": 0, "ovf_calls": 0, "ovf_layers": 0, "dropped": 0, "max_drop": 0, "by_variant": {}}
+        if self.moe_sparse:
+            if self.fused:
+                raise ValueError("DSV41_MOE_SPARSE=1 is built for the two-call step: set DSV41_MOE_SPARSE=0 with "
+                                 "DSV41_FUSED=1")
+            from . import moe_sizes
+            self._moe_variants = moe_sizes.variants()
         self._bufs, self._turn = {}, 0
         self.debug_log = []
 
@@ -216,6 +242,8 @@ class DSv41GKCore:
 
     def _step_names(self):
         st = [("eng_win" if n == "emb_rows" else n) for n in self.R.STEP] if self.engram_device else self.R.STEP
+        if self.moe_sparse:
+            st = st + ["moe_live"]
         if not self.sampling:  # the plain greedy head (no sampling inputs)
             return [n for n in st if not n.startswith("smp_")]
         return st + (["smp_topk", "smp_topp"] if self.sample_filter else [])
@@ -227,6 +255,8 @@ class DSv41GKCore:
             w = w + ["w1_s", "wq_b_s", "wo_a_s", "wo_b_s"]
             if os.environ.get("DSV41_ATTN_FP8_LAYERS"):  # debug bisect: the codes next to the bf16 weights
                 w = w + ["w1_q", "wq_b_q", "wo_a_q", "wo_b_q"]
+        if self.moe_sparse:
+            w = w + self.R.MOE_SPARSE_WEIGHTS
         return w if self.sampling else [n for n in w if not n.startswith("smp_")]
 
     def _step_template(self) -> dict:
@@ -238,9 +268,142 @@ class DSv41GKCore:
         else:
             t["emb_rows"] = torch.zeros(2, 2, 6144, dtype=torch.bfloat16)
         t["carry_r2"] = np.zeros((3, 1, 1024), np.float32)
+        t["moe_live"] = np.zeros((NSLOT * ROWS, 1), np.float32)
         if self.sampling:
             t.update(self._sample_inputs())
         return {n: t[n] for n in self._step_names()}
+
+    def _live_rows(self) -> np.ndarray:
+        """[128, 1] fp32: 1 on the rows that carry a request's tokens this step (row j < the slot's row count: the
+        last token + its drafts, or prompt rows), 0 on idle slots and pad rows. Identical on every rank."""
+        lv = np.zeros((NSLOT, ROWS), np.float32)
+        for si, s in enumerate(self.slots):
+            if s.active:
+                lv[si, :self._rows(s)[1]] = 1.0
+        return lv.reshape(-1, 1)
+
+    @property
+    def warm_steps(self) -> int:
+        """All-idle steps a server runs before traffic: 2, or one a sparse-MoE program variant."""
+        return max(2, sum(1 for v in self._moe_variants if v[0] != "full"))
+
+    def _moe_pick(self, live: np.ndarray) -> int:
+        """The variant of this call. An all-idle step runs a variant no call has run yet (the server's idle warm-up
+        steps then compile and load every variant before traffic; "full" is left to its first real use)."""
+        from . import moe_sizes
+        n = int(live.sum())
+        vs = self._moe_variants
+        if n == 0:
+            cold = [i for i, v in enumerate(vs) if i not in self._moe_warm and v[0] != "full"]
+            v = cold[0] if cold else 0
+        else:
+            v = moe_sizes.pick(vs, n)
+        self._moe_warm.add(v)
+        return v
+
+    def _moe_fn(self, v: int):
+        fn = self._moe_fns.get(v)
+        if fn is None:
+            name, _, sizes = self._moe_variants[v]
+            from sglang_neuron.backend.stack import wrap_nki
+            from .loaders import make_shim
+            tnames, tsc, g, tpack = self._moe_build
+            k = wrap_nki(make_shim("dsv41gk.dsv41_gk:dsv41_decode_giga_kernel_trn2", tnames,
+                                   dict(tsc, moe_sizes=tuple(sizes)[:tsc["num_layers"]]), g, pack=tpack),
+                         alias_outputs_in_place=True)[2]
+            fn = self._moe_fns[v] = torch.compile(_variant_fn(k, name), backend="neuron", fullgraph=True, dynamic=False)
+        return fn
+
+    def _take_moe_touched(self, outs, v: int):
+        """DSV41_MOE_SPARSE: the GK's LAST output = per layer the number of experts live rows route to. Taken off the
+        tuple; rank 0 reads it (DSV41_MOE_OVF_READ=1, default) and counts the overflow-region entries and trips and the
+        experts the region did not cover (dropped: 0 by construction) against the variant's sizes: totals in
+        self.moe_stats, a log line every DSV41_MOE_OVF_LOG_EVERY calls (default 512) and at every call with a drop
+        among the first 20."""
+        t, outs = outs[-1], tuple(outs[:-1])
+        self._moe_t0 = None
+        if os.environ.get("DSV41_MOE_EXACT_LOG") and self.rank != 0:  # check runs: every rank logs its own counts
+            self._moe_exact_log(v, t.cpu().numpy())
+        if self.rank != 0 or os.environ.get("DSV41_MOE_OVF_READ", "1") != "1":
+            return outs
+        self._moe_t0 = t.cpu().numpy()
+        self._moe_read_counts(v, self._moe_t0)
+        return outs
+
+    def _moe_read_counts(self, v: int, arr):
+        """A launch's touched output read on this rank: the check log (DSV41_MOE_EXACT_LOG, every rank that reads)
+        and rank 0's counters."""
+        self._moe_exact_log(v, arr)
+        if self.rank == 0:
+            self._moe_count(v, arr)
+
+    def _moe_exact_log(self, v: int, arr):
+        """DSV41_MOE_EXACT_LOG=<dir> (check runs): the [40, 4] output (per program: touched, region trips) of this
+        rank, one line a call to <dir>/r<rank>.txt; the two programs must agree (else MOE_EXACT_DIFF). Every rank then
+        reads its own counts each call (slower)."""
+        d = os.environ.get("DSV41_MOE_EXACT_LOG")
+        a = np.asarray(arr, np.float32)
+        if not d or a.ndim != 2 or a.shape[1] != 4:
+            return
+        self._moe_xn = getattr(self, "_moe_xn", 0) + 1
+        f = getattr(self, "_moe_xf", None)
+        if f is None:
+            os.makedirs(d, exist_ok=True)
+            f = self._moe_xf = open(f"{d}/r{self.rank:02d}.txt", "a", buffering=1 << 16)
+        f.write("%d %s %s\n" % (self._moe_xn, self._moe_variants[v][0], " ".join("%d" % x for x in a.reshape(-1))))
+        if self._moe_xn % 32 == 0:
+            f.flush()
+        if not (np.array_equal(a[:, 0], a[:, 2]) and np.array_equal(a[:, 1], a[:, 3])):
+            import logging
+            logging.getLogger(__name__).warning("DSv41 GK MOE_EXACT_DIFF rank %d call %d: programs disagree %s",
+                                                self.rank, self._moe_xn, a.tolist())
+
+    def _moe_count(self, v: int, touched: np.ndarray):
+        """The overflow counters of one call of variant v (rank 0; queue_core calls it at a launch's read)."""
+        name, _, sizes = self._moe_variants[v]
+        touched = np.asarray(touched, np.float32)
+        touched, trips = touched[:, 0].copy(), touched[:, 1].copy()  # program 0's (touched, region trips)
+        over = np.maximum(touched - np.asarray(sizes, np.float32)[:len(touched)], 0.0)
+        st = self.moe_stats
+        # region entries / trips; a drop is what the region did not cover (0 by construction)
+        done = np.asarray(sizes, np.float32)[:len(touched)] + 6.0 * trips
+        st["region_layers"] = st.get("region_layers", 0) + int((trips > 0).sum())
+        st["region_trips"] = st.get("region_trips", 0) + int(trips.sum())
+        st["region_wrong"] = st.get("region_wrong", 0) + int((trips != np.ceil(over / 6.0)).sum())
+        over = np.maximum(touched - done, 0.0)
+        st["calls"] += 1
+        bv = st["by_variant"].setdefault(name, {"calls": 0, "ovf_calls": 0, "ovf_layers": 0, "dropped": 0})
+        bv["calls"] += 1
+        self.moe_last = (name, touched)
+        st["size_sum"] = st.get("size_sum", 0.0) + float(np.mean(sizes))
+        st["switches"] = st.get("switches", 0) + int(st.get("last_v", v) != v)
+        st["last_v"] = v
+        tl = os.environ.get("DSV41_MOE_TOUCHED_LOG")  # debug / sizing data: one line a launch (variant, 40 counts)
+        if tl:
+            f = getattr(self, "_moe_tl", None)
+            if f is None:
+                f = self._moe_tl = open(tl, "a", buffering=1 << 16)
+            f.write("%d %s %s\n" % (st["calls"], name, " ".join("%d" % x for x in touched)))
+            if st["calls"] % 64 == 0:
+                f.flush()
+        nov = int((over > 0).sum())
+        if nov:
+            for d in (st, bv):
+                d["ovf_calls"] += 1
+                d["ovf_layers"] += nov
+                d["dropped"] += int(over.sum())
+            st["max_drop"] = max(st["max_drop"], int(over.max()))
+        every = int(os.environ.get("DSV41_MOE_OVF_LOG_EVERY", "512"))
+        if (nov and st["ovf_calls"] <= 20) or (every and st["calls"] % every == 0):
+            import logging
+            logging.getLogger(__name__).warning(
+                "DSv41 GK MOE_SPARSE: call %d variant %s touched mean %.0f max %.0f; this call: %d layers with "
+                "experts dropped, %d dropped; mean size %.1f, %d switches; overflow region: %d layer-calls, %d trips, "
+                "%d wrong; dropped totals: %d of %d calls, %d layer-calls, %d experts, max %d a layer; by variant %s",
+                st["calls"], name, float(touched.mean()), float(touched.max()), nov, int(over.sum()),
+                st["size_sum"] / st["calls"], st["switches"], st["region_layers"], st["region_trips"],
+                st["region_wrong"], st["ovf_calls"], st["calls"], st["ovf_layers"], st["dropped"], st["max_drop"],
+                json.dumps(st["by_variant"]))
 
     def _dstep_template(self) -> dict:
         """The drafter's per-step host inputs (all but main_hidden, a device tensor)."""
@@ -354,6 +517,7 @@ class DSv41GKCore:
             self._tpack = _pack_layout(self._step_template())
             tnames = ["step_pack"] + self._weight_names() + R.CACHES
             tpack = ("step_pack", self._tpack[0])
+        self._moe_build = (tnames, tsc, g, tpack)  # DSV41_MOE_SPARSE: the variants' programs are built from these
         k = wrap_nki(make_shim("dsv41gk.dsv41_gk:dsv41_decode_giga_kernel_trn2", tnames, tsc, g, pack=tpack),
                      alias_outputs_in_place=True)[2]
         if self.fused:
@@ -864,6 +1028,10 @@ class DSv41GKCore:
         else:
             stp["emb_rows"] = torch.from_numpy(emb.copy()).view(torch.bfloat16)
         stp["carry_r2"] = me.carry
+        moe_live = moe_v = None
+        if self.moe_sparse:
+            moe_live = stp["moe_live"] = self._live_rows()
+            moe_v = self._moe_pick(moe_live)
         sk = self._sample_inputs()
         presk = getattr(self, "_pre_smp", None)
         self._pre_smp = None
@@ -878,6 +1046,8 @@ class DSv41GKCore:
             vals = dict(md if pre is None else self._slot_md(me))
             vals.update({n: v for n, v in stp.items() if n not in md})
             vals.update(sk)
+            if self.moe_sparse:
+                vals["moe_live"] = moe_live
             ins = [self._packed("step_pack", self._tpack, vals)]
         else:
             ins = [stp[n] if ((pre is not None and n in pre[1]) or n in pre_names) else self._upload(n, stp[n])
@@ -893,8 +1063,21 @@ class DSv41GKCore:
                 _dist.barrier()
                 self.align_ms = round((time.time() - _ta) * 1e3, 2)
         self._mark("target_submit")
-        outs = self._fn(*ins)
+        if moe_v is None:
+            outs = self._fn(*ins)
+        else:
+            first = moe_v not in self._moe_fns
+            t_v = time.time()
+            outs = self._moe_fn(moe_v)(*ins)
+            if first and self.rank == 0:  # trace + compile (or cache load) + device load of this variant's program
+                import logging
+                logging.getLogger(__name__).warning(
+                    "DSv41 GK MOE_SPARSE: variant %s (<= %d live rows, mean size %.1f) first call %.1f s",
+                    self._moe_variants[moe_v][0], self._moe_variants[moe_v][1],
+                    float(np.mean(self._moe_variants[moe_v][2])), time.time() - t_v)
         self._mark("target_returned")
+        if moe_v is not None:
+            outs = self._take_moe_touched(outs, moe_v)
         outs = self._take_gather_bad(outs, fused=False)
         outs = self._take_idx_flags(outs, fused=False)
         outs = self._take_route(outs)

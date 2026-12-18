@@ -36,6 +36,7 @@ import nki.isa as nisa
 import nki.language as nl
 from nki.collectives import ReplicaGroup
 
+from dsv41gk import moe_sparse as _sparse
 from dsv41gk.expert_mlp import expert_rows_lnc2
 from dsv41gk.nk import mlp_tkg_gate_up_projection as _gate_up_proj
 from dsv41gk.nk import w8a8_quant as _w8a8_mod
@@ -179,6 +180,12 @@ def _with_weight_queues(fn):
     finally:
         _down_mod.nisa, _gate_up_proj.nisa = saved
 
+
+# Touched-only routed experts (moe_sparse.py), emission order: the shared expert ahead of the slots (its matmuls fill
+# the PE while the first gathers are in flight), its gate/up tiles prefetched under the dispatch all-gather, the FP8 row
+# preparation between the two halves of the selection; FFN mixer pieces: 6 between the slot groups (the rest goes under
+# the reduce-scatter, as always).
+_SP_HOOKS = 6
 
 _P_MAX = 128
 _PE_COLUMN_TILE_32 = 32
@@ -534,6 +541,7 @@ def dsv41_moe_decode_layer_impl(
     ep_size: int, tp_size: int, top_k: int, eps: float, routed_scaling_factor: float, swiglu_limit: float,
     shared_swiglu_limit: float | None = None, publish_affinities: bool = False, debug_part: str = "",
     direct_out: bool = False, rs_hook=None, expert_hook=None, skip_experts: bool = False, lane_pe=None,
+    sparse=None,
 ):
     """The layer; returns ``(delta, affinities)``: ``affinities`` = the gathered [T_ep, E] bf16 dense routing weights
     (shared HBM, barriered) when ``publish_affinities`` (tests), else None. ``shared_swiglu_limit`` defaults to
@@ -541,15 +549,21 @@ def dsv41_moe_decode_layer_impl(
     del shared_affinities  # Hy4 contract; the shared expert's row mask is built in-kernel
     T_shard, H = x_shard.shape
     E = router_weights.shape[-1]
-    E_L, _, _, I = routed_gate_up_weights.shape
     I_sh = shared_gate_up_weights.shape[-1]
     T_ep = T_shard * ep_size
     if shared_swiglu_limit is None:
         shared_swiglu_limit = swiglu_limit
-    _validate(T_shard, H, E, E_L, I, I_sh, ep_size, tp_size, top_k, ep_replica_group, tp_replica_group, x_shard,
-              router_weights, router_bias, routed_gate_up_weights, routed_gate_up_weights_scale, routed_down_weights,
-              routed_down_weights_scale, shared_gate_up_weights, shared_gate_up_weights_scale, shared_down_weights,
-              shared_down_weights_scale)
+    if sparse is not None:  # touched-only routed experts (moe_sparse.py): no dense routed weights
+        kernel_assert(debug_part == "" and not skip_experts, f"{_ERROR_PREFIX} sparse experts: production path only")
+        kernel_assert((H, E, T_ep) == (_sparse.H, _sparse.E, _sparse.T) and sparse["size"] % _sparse.GS == 0
+                      and 0 < sparse["size"] <= E, f"{_ERROR_PREFIX} sparse experts: shapes / size {sparse['size']}")
+        kernel_assert(nl.num_programs(axes=0) == 2, f"{_ERROR_PREFIX} requires LNC=2")
+    else:
+        E_L, _, _, I = routed_gate_up_weights.shape
+        _validate(T_shard, H, E, E_L, I, I_sh, ep_size, tp_size, top_k, ep_replica_group, tp_replica_group, x_shard,
+                  router_weights, router_bias, routed_gate_up_weights, routed_gate_up_weights_scale,
+                  routed_down_weights, routed_down_weights_scale, shared_gate_up_weights,
+                  shared_gate_up_weights_scale, shared_down_weights, shared_down_weights_scale)
     prg = nl.program_id(0)
     Hh = H // 2
     n_k_half = H // _P_MAX // 2
@@ -589,12 +603,22 @@ def dsv41_moe_decode_layer_impl(
     nisa.core_barrier(data=expert_index_shared, cores=_LNC_CORES)
 
     # weight prefetch: the first local expert's first gate/up chunks stream while the dispatch collective runs
-    pf_tiles = _prefetch_first_expert(routed_gate_up_weights, H, _PREFETCH_CHUNKS)
+    if sparse is None:
+        pf_tiles = _prefetch_first_expert(routed_gate_up_weights, H, _PREFETCH_CHUNKS)
+    else:  # sparse: the shared expert runs first (it needs no selection); its gate/up tiles stream under the dispatch
+        pf_tiles = _prefetch_first_expert(shared_gate_up_weights, H, _PREFETCH_CHUNKS)
     nisa.core_barrier(data=packed_shared, cores=_LNC_CORES)
 
     # EP dispatch
     packed_ep = _all_gather_shared_lnc2(packed_shared, T_ep, ep_replica_group, "packed_ep")
-    affinities_ep = _copy_columns_private(packed_ep, Hh + 4, E, "affinities_ep")
+    affinities_ep = None
+    if sparse is None or publish_affinities:
+        affinities_ep = _copy_columns_private(packed_ep, Hh + 4, E, "affinities_ep")
+    ranked = sel = None
+    if sparse is not None:  # the selection needs only the gathered affinities: its first half emitted ahead of the
+        # FP8 row preparation, its second half after it
+        ranked = _sparse.select_rank(sparse["size"], packed_ep[0:T_ep, Hh + 4 : W], sparse["consts"],
+                                     sparse.get("touched"))
     if debug_part == "bf16":  # tests: bf16 rows gathered, the experts W8A16 (no FP8 dispatch, no double_row)
         normed_shared = nl.ndarray((T_shard, H), dtype=x_shard.dtype, buffer=nl.shared_hbm, name=unique_name("dbg_n"))
         if prg == 0:
@@ -617,19 +641,40 @@ def dsv41_moe_decode_layer_impl(
         else:
             hidden_sb = _load_hidden_lane_lnc2(packed_ep.view(nl.float8_e4m3)[0:T_ep, 0:H])
             hidden_sb = _fp8_dispatch_act_lnc2(hidden_sb, packed_ep, H, T_ep, x_shard.dtype)
-    _gate_up_proj.arm_prefetch(pf_tiles)  # taken by the routed call's first expert
+    peer_rows = None
+    if sparse is not None:  # whole slots a physical core: the peer lane's FP8 rows too
+        peer_rows = _sparse.peer_lane(packed_ep, H, T_ep)
+    _gate_up_proj.arm_prefetch(pf_tiles)  # taken by the routed call's first expert (sparse: the shared expert)
+    shared_first = None
+    if sparse is not None:
+        sel = _sparse.select_tiles(sparse["size"], ranked, sparse["consts"], sparse["gu_base"], sparse["dn_base"])
+        if _os.environ.get("DSV41_PERF_SKIP_SHARED", "0") != "1":
+            # the shared expert ahead of the slots: its matmuls fill the PE while the first gathers are in flight
+            shared_first = _row_moe_tkg_lnc2(hidden_sb, shared_gate_up_weights, shared_gate_up_weights_scale,
+                                             shared_down_weights, shared_down_weights_scale,
+                                             _tp_group_row_mask_lnc2(rank_id, tp_size, T_shard, T_ep),
+                                             nl.ndarray((T_ep, 1), dtype=nl.int32, buffer=nl.sbuf), shared_rank_id,
+                                             shared_swiglu_limit)
 
     # routed experts, then the shared expert's TP slice masked to its group's rows, summed in SBUF
     if _SKIP_ON and skip_experts and debug_part == "":
         _SKIP["regs"] = _expert_used_regs(affinities_ep, rank_id, E_L, T_ep)
     # (gate and up weight tiles in separate rings, DSV41_PERF_GU_SPLIT x the full ring: up loads need not wait gate)
-    routed_sb = _with_weight_queues(lambda: _row_moe_tkg_lnc2(
-        hidden_sb, routed_gate_up_weights, routed_gate_up_weights_scale, routed_down_weights,
-        routed_down_weights_scale, affinities_ep, expert_index_shared, rank_id, swiglu_limit,
-        on_expert=_on_expert(expert_hook), gate_up_rings=int(_os.environ.get("DSV41_PERF_GU_SPLIT", "1"))))
+    if sparse is not None:
+        _, xq_sb, s_col_sb = _w8a8_mod._cache[id(hidden_sb)]  # this program's dispatched FP8 rows and row scales
+        routed_sb = _sparse.routed_rows(sparse["size"], xq_sb, s_col_sb, peer_rows, sparse["tgu"], sparse["tdn"],
+                                        sparse["tsc"], sparse["layer"], sel, swiglu_limit, hook=expert_hook,
+                                        hooks=_SP_HOOKS)
+    else:
+        routed_sb = _with_weight_queues(lambda: _row_moe_tkg_lnc2(
+            hidden_sb, routed_gate_up_weights, routed_gate_up_weights_scale, routed_down_weights,
+            routed_down_weights_scale, affinities_ep, expert_index_shared, rank_id, swiglu_limit,
+            on_expert=_on_expert(expert_hook), gate_up_rings=int(_os.environ.get("DSV41_PERF_GU_SPLIT", "1"))))
     _SKIP["regs"], _SKIP["cur"] = None, None
     if _os.environ.get("DSV41_PERF_SKIP_SHARED", "0") == "1":  # TIMING ONLY (C4 bound): no shared expert - wrong output
         shared_sb = None
+    elif shared_first is not None:
+        shared_sb = shared_first
     else:
         shared_sb = _row_moe_tkg_lnc2(hidden_sb, shared_gate_up_weights, shared_gate_up_weights_scale,
                                       shared_down_weights, shared_down_weights_scale,
@@ -705,6 +750,8 @@ def dsv41_moe_decode_layer(
     skip_experts: bool = False,  # perf (off): dynamic weight-DMA skip of unrouted experts; needs < 4 GB weight
     # offsets (layers < 30 of rgu_w_all) and DSV41_PERF_SKIP_EXPERTS=1; slower (SWDGE)
     publish_affinities: bool = False,  # debug (DSV41_DEBUG_ROUTE): also return the gathered dense [T_ep, E] affinities
+    sparse=None,  # DSV41_MOE_SPARSE: touched-only routed experts (moe_sparse.py): dict(size, layer, consts, tgu, tdn,
+    # tsc, gu_base, dn_base, touched); the dense routed weight arguments are then unused
 ):
     """One DeepSeek-V4.1 MoE layer (giga-internal): the lane-owned ``[T_shard, H]`` MLP delta (``direct_out``: the
     core-barriered full rows, which each program may read whole)."""
@@ -712,13 +759,16 @@ def dsv41_moe_decode_layer(
     # debug_part="bf16" path: no FP8 dispatch quantization, no double_row; measured cos 0.99999 vs 0.9995 a layer, ~+0.14
     # ms a layer). The drafter (dspark) keeps W8A8: it only changes acceptance, not the target's tokens.
     dbg = "bf16" if (_os.environ.get("DSV41_MOE_W8A16", "0") == "1" and not _IN_DRAFTER[0]) else ""
+    if sparse is not None and (dbg or _IN_DRAFTER[0] or _os.environ.get("DSV41_PERF_LANE_PE", "1") != "1"):
+        raise ValueError("DSV41_MOE_SPARSE: target MoE only, with the FP8 dispatch (DSV41_MOE_W8A16=0, "
+                         "DSV41_PERF_LANE_PE=1)")
     out, aff = dsv41_moe_decode_layer_impl(
         x_shard, gamma, router_weights, router_bias, routed_gate_up_weights, routed_gate_up_weights_scale,
         routed_down_weights, routed_down_weights_scale, shared_gate_up_weights, shared_gate_up_weights_scale,
         shared_down_weights, shared_down_weights_scale, shared_affinities, rank_id, shared_rank_id,
         ep_replica_group, tp_replica_group, ep_size, tp_size, top_k, eps, routed_scaling_factor, swiglu_limit,
         direct_out=direct_out, rs_hook=rs_hook, expert_hook=expert_hook, skip_experts=skip_experts,
-        lane_pe=lane_pe, publish_affinities=publish_affinities, debug_part=dbg,
+        lane_pe=lane_pe, publish_affinities=publish_affinities, debug_part=dbg, sparse=sparse,
     )
     return (out, aff) if publish_affinities else out
 
