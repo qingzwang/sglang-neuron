@@ -19,6 +19,10 @@ NBLK = 5
 H = 5120
 V_S = 2020
 _DMA = {"dge_mode": nisa.dge_mode.none}
+# The fp32 -> uint32 value casts that build an indirect DMA's vector offsets are pinned to the Vector engine (neuronx-cc
+# 2.29 otherwise puts them on GpSimd in LNC program 0 only, directly in front of the gather's DGE register move; the
+# device-built rows were only ever gated with the Vector placement).
+_VEC = {"engine": nisa.engine.vector}
 # shared-HBM names must be the same in both programs' traces: hy4 unique_name (reset at each kernel trace by
 # reset_trace_names); a module counter of our own gave the two programs different buffers
 from dsv41gk.nk import reset_trace_names, unique_name as _uname  # noqa: E402
@@ -50,7 +54,7 @@ def verify_row_ids(host_ids, didx, drafts):
     nisa.tensor_scalar(dst=off, data=df, op0=nl.maximum, operand0=0.0)
     nisa.scalar_tensor_tensor(dst=off, data=slf, op0=nl.multiply, operand0=float(NBLK), op1=nl.add, operand1=off)
     ou = _sb((P, 1), nl.uint32)
-    nisa.tensor_copy(dst=ou, src=off)
+    nisa.tensor_copy(dst=ou, src=off, **_VEC)
     g = _sb((P, 1))
     nisa.dma_copy(dst=g, src=drafts.reshape((NSLOT * NBLK, 1)).ap(pattern=[[1, P], [1, 1]], offset=0, vector_offset=ou[0:P, 0:1],
                                                                  indirect_dim=0))
@@ -59,6 +63,79 @@ def verify_row_ids(host_ids, didx, drafts):
     nisa.tensor_tensor(dst=ids, data1=ids, data2=use, op=nl.multiply)
     nisa.tensor_tensor(dst=ids, data1=ids, data2=h, op=nl.add)
     return ids
+
+
+def host_row_ids(host_ids):
+    """host_ids [128, 1] fp32 HBM -> ids [128, 1] fp32 SBUF."""
+    h = _sb((P, 1))
+    nisa.dma_copy(dst=h, src=host_ids, **_DMA)
+    return h
+
+
+def token_row_ids(ids, tidx, tokens):
+    """Queued launches (DSV41_QUEUE_DEPTH): ids [128, 1] fp32 SBUF, tidx [128, 1] int32 HBM (flat row index into
+    ``tokens``, -1: keep the row's id), tokens [128, 1] uint32 HBM (the previous target call's sampled tokens, its
+    io_tokens buffer) -> ids [128, 1] fp32 SBUF with tokens[tidx] in the rows that have an index. The host knows which
+    row of the previous step is the bonus token (the accept count) without having read that step."""
+    ti = _sb((P, 1), nl.int32)
+    nisa.dma_copy(dst=ti, src=tidx, **_DMA)
+    tf = _sb((P, 1))
+    nisa.tensor_copy(dst=tf, src=ti)
+    use = _sb((P, 1))
+    nisa.tensor_scalar(dst=use, data=tf, op0=nl.greater_equal, operand0=0.0)
+    off = _sb((P, 1))
+    nisa.tensor_scalar(dst=off, data=tf, op0=nl.maximum, operand0=0.0)
+    ou = _sb((P, 1), nl.uint32)
+    nisa.tensor_copy(dst=ou, src=off, **_VEC)
+    gu = _sb((P, 1), nl.uint32)
+    nisa.dma_copy(dst=gu, src=tokens.ap(pattern=[[1, P], [1, 1]], offset=0, vector_offset=ou[0:P, 0:1], indirect_dim=0))
+    g = _sb((P, 1))
+    nisa.tensor_copy(dst=g, src=gu)  # uint32 -> fp32 value cast (ids < 2^24: exact)
+    out = _sb((P, 1))
+    nisa.tensor_tensor(dst=out, data1=g, data2=ids, op=nl.subtract)
+    nisa.tensor_tensor(dst=out, data1=out, data2=use, op=nl.multiply)
+    nisa.tensor_tensor(dst=out, data1=out, data2=ids, op=nl.add)
+    return out
+
+
+def slot_first(ids):
+    """ids [128, 1] fp32 SBUF -> [16, 1] fp32 SBUF: every slot's row 0 id (the drafter's t_a)."""
+    flat = nl.ndarray((P, 1), dtype=nl.float32, buffer=nl.private_hbm, name=_uname("rw_ta"))
+    nisa.dma_copy(dst=flat, src=ids, **_DMA)
+    t = _sb((NSLOT, 1))
+    nisa.dma_copy(dst=t, src=flat.ap(pattern=[[ROWS, NSLOT], [1, 1]], offset=0), **_DMA)
+    return t
+
+
+def carry_rows(prev_state, carry_host, cidx):
+    """Queued launches: the compressor carry of this rank's slot, [3, 1, 1024] fp32 private HBM: row cidx [1, 1] int32
+    (the last kept row of the previous step, known to the host from the accept count) of prev_state [3, 8, 1024] fp32
+    (the previous target call's io_state buffer), or carry_host [3, 1, 1024] when cidx < 0 (the host then uploads the
+    carry: an admission, a slot coming out of a hold; with an index it uploads zeros, so the sum is exact)."""
+    ci = _sb((1, 1), nl.int32)
+    nisa.dma_copy(dst=ci, src=cidx, **_DMA)
+    cf = _sb((1, 1))
+    nisa.tensor_copy(dst=cf, src=ci)
+    use = _sb((1, 1))
+    nisa.tensor_scalar(dst=use, data=cf, op0=nl.greater_equal, operand0=0.0)
+    off = _sb((1, 1))
+    nisa.tensor_scalar(dst=off, data=cf, op0=nl.maximum, operand0=0.0)
+    NL, NR, W = prev_state.shape
+    flat = prev_state.reshape((NL * NR, W))  # the gather's row offsets are rows of a 2D view (as the drafts' gather)
+    out = nl.ndarray((NL, 1, W), dtype=nl.float32, buffer=nl.private_hbm, name=_uname("rw_carry"))
+    for j in range(NL):
+        oj = _sb((1, 1))
+        nisa.tensor_scalar(dst=oj, data=off, op0=nl.add, operand0=float(j * NR))
+        ou = _sb((1, 1), nl.uint32)
+        nisa.tensor_copy(dst=ou, src=oj, **_VEC)
+        d = _sb((1, W))
+        nisa.dma_copy(dst=d, src=flat.ap(pattern=[[W, 1], [1, W]], offset=0, vector_offset=ou[0:1, 0:1], indirect_dim=0))
+        h = _sb((1, W))
+        nisa.dma_copy(dst=h, src=carry_host[j], **_DMA)
+        nisa.tensor_scalar(dst=d, data=d, op0=nl.multiply, operand0=use)
+        nisa.tensor_tensor(dst=d, data1=d, data2=h, op=nl.add)
+        nisa.dma_copy(dst=out[j], src=d, **_DMA)
+    return out
 
 
 def windows(ids, tails):
@@ -100,7 +177,7 @@ def embed_own_rows(ids, embed_shard, vocab_base, world_group):
     nisa.tensor_tensor(dst=m, data1=a, data2=b, op=nl.multiply)
     nisa.tensor_tensor(dst=loc, data1=loc, data2=m, op=nl.multiply)
     lu = _sb((P, 1), nl.uint32)
-    nisa.tensor_copy(dst=lu, src=loc)
+    nisa.tensor_copy(dst=lu, src=loc, **_VEC)
     e = _sb((P, H), nl.bfloat16)
     nisa.dma_copy(dst=e, src=embed_shard.ap(pattern=[[H, P], [1, H]], offset=0, vector_offset=lu[0:P, 0:1],
                                             indirect_dim=0))

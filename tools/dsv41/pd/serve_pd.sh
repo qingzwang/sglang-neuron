@@ -108,6 +108,8 @@ for d in neff hlo; do python -m sglang_neuron.backend.compile_cache stamp $DSV41
 unset NEURON_CC_FLAGS  # the plugin refuses it in the launch environment; the GK holds its own flags while it compiles
 export PYTHONPATH=$NIXL_OVERLAY:$PYTHONPATH:${RECIPE_PKG:-$D/env/recipe_pkg}; unset NIXL_PLUGIN_DIR
 export DSV41_SYNTHETIC_AL=${DSV41_SYNTHETIC_AL:-0}
+# queued decode launches (DSV41_QUEUE_DEPTH=2, the default; synthetic acceptance only): the uploads go on a side stream
+export TORCH_NEURONX_ENABLE_STREAMS=${TORCH_NEURONX_ENABLE_STREAMS:-1}
 CT=${CHAT_TEMPLATE:-$D/hf/chat_template.jinja}
 mkdir -p $D/logs; cd $D
 exec python -m sglang.launch_server --model-path $MODEL_DIR --chat-template $CT \

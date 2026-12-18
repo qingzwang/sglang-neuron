@@ -35,6 +35,7 @@ from . import kvrec
 _IDXK_FP8 = "idx" in os.environ.get("DSV41_KV_FP8", "")
 _XFER_FP8 = os.environ.get("DSV41_XFER_FP8", "1") == "1"  # FP8-KV Stage A: comp / idx pushed as records into kv_stage
 from . import sampling as smp
+from .queue_core import QueueMixin
 
 RANKS, ROWS, NSLOT, NDRAFT, H = 64, 8, 16, 5, 5120
 _BC_N = 8192  # int64 payload of the canonical broadcast
@@ -141,9 +142,15 @@ class Slot:
     pending_prompt: list = field(default_factory=list)  # prompt rows still to run through the GK (no handoff)
     use_dev: bool = False  # fused step: the next call's verify rows are [t_a, the drafter's on-device drafts]
     tail: list = field(default_factory=lambda: [2, 2, 2])  # tokens at pos - 3 .. pos - 1 (engram pad id below 0)
+    # queued launches (queue_core): the launch of the slot's last commit, the bonus token's row and the kept rows of
+    # it, and whether `carry` is current on the host (else it is in that launch's states buffer on the device)
+    q_n: int = -1
+    q_idx: int = 0
+    q_kept: int = 1
+    q_carry_ok: bool = True
 
 
-class DSv41GKCore:
+class DSv41GKCore(QueueMixin):
     def __init__(self, rank: int, store: str, ctx: int, dspark: bool = True, synthetic_al: float = 0.0,
                  groups: dict | None = None, device=None, shared: dict | None = None, active_slots: int | None = None):
         self.rank, self.slot_id, self.q = rank, rank // 4, rank % 4
@@ -225,6 +232,12 @@ class DSv41GKCore:
             self._moe_variants = moe_sizes.variants()
         self._bufs, self._turn = {}, 0
         self.debug_log = []
+        # DSV41_QUEUE_DEPTH (queue_core; default 2, 1 = this file's step): step n+1 is launched before step n is read.
+        # Synthetic acceptance only (and TORCH_NEURONX_ENABLE_STREAMS=1); anything else stays at depth 1
+        # (queue_fallback holds the reason)
+        self._q_setup()
+        if self.queue_depth > 1:
+            self.late_drafts = False
 
     def _upload(self, name: str, v, turn=None):
         """Host value -> one of two fixed device buffers of this input (a fresh device tensor each step is a new IO
@@ -486,7 +499,7 @@ class DSv41GKCore:
             from . import engram_dev
             st.update(engram_dev.gk_inputs(self.rank, tables=not all(f"eng_{x}{l}" in self.shared for x in ("wt", "st")
                                                                          for l in (0, 1))))
-        if self.fused:  # this rank's vocab rows of the embedding (in-kernel verify-row embeddings)
+        if self.fused or self.queue_depth > 1:  # this rank's vocab rows of the embedding (in-kernel verify-row embeddings)
             v0 = self.rank * 2020
             st["embed_shard"] = torch.from_numpy(np.ascontiguousarray(self.tables.embed[v0:v0 + 2020])).view(torch.bfloat16)
         self.resident = {k: (self.shared[k] if k in self.shared else v.contiguous().to(self.dev)) for k, v in st.items()}
@@ -518,15 +531,19 @@ class DSv41GKCore:
             tnames = ["step_pack"] + self._weight_names() + R.CACHES
             tpack = ("step_pack", self._tpack[0])
         self._moe_build = (tnames, tsc, g, tpack)  # DSV41_MOE_SPARSE: the variants' programs are built from these
-        k = wrap_nki(make_shim("dsv41gk.dsv41_gk:dsv41_decode_giga_kernel_trn2", tnames, tsc, g, pack=tpack),
-                     alias_outputs_in_place=True)[2]
+        if self.queue_depth > 1:  # the queued-launch target + drafter (rows built on the device)
+            self._q_compile(sc, tsc, g)
+        else:
+            k = wrap_nki(make_shim("dsv41gk.dsv41_gk:dsv41_decode_giga_kernel_trn2", tnames, tsc, g, pack=tpack),
+                         alias_outputs_in_place=True)[2]
         if self.fused:
             fs = dict(tsc, d_top_k=3)
             fk = wrap_nki(make_shim("dsv41gk.step_kernel:dsv41_step_kernel", self._fused_names(), fs, g),
                           alias_outputs_in_place=True)[2]
             self._ffn = torch.compile(lambda *x: fk(*x), backend="neuron", fullgraph=True, dynamic=False)
             return
-        self._fn = torch.compile(lambda *x: k(*x), backend="neuron", fullgraph=True, dynamic=False)
+        if self.queue_depth <= 1:
+            self._fn = torch.compile(lambda *x: k(*x), backend="neuron", fullgraph=True, dynamic=False)
         if _XFER_FP8:  # FP8-KV Stage A admit conversion (kv_stage records -> the bf16 comp / idx caches)
             if _IDXK_FP8:
                 raise ValueError("DSV41_XFER_FP8=1 (Stage A) converts into bf16 index-key caches: not with DSV41_KV_FP8=idx")
@@ -536,7 +553,7 @@ class DSv41GKCore:
             self._conv = torch.compile(lambda *x: ck(*x), backend="neuron", fullgraph=True, dynamic=False)
             if "kv_stage" in self.resident:  # trace + load now (2.9 s measured), not on the first admit
                 self._conv_warmup()
-        if self.dspark:
+        if self.dspark and self.queue_depth <= 1:
             dsc = dict(sc, top_k=3)
             dsc.pop("num_layers")
             if os.environ.get("DSV41_DSPARK_TRACE"):
@@ -564,7 +581,12 @@ class DSv41GKCore:
         noise keyed by (seed, position): ``seed`` is the request's int64 seed (SGLang sampling_seed, else e.g.
         sglang_neuron.sampling.request_seed of the request); None draws one from the slot and an admission counter.
         top_p < 1, 1 < top_k < vocab and min_p > 0 are not applied in the kernel: ValueError.
-        Every rank must be given the same arguments."""
+        Every rank must be given the same arguments.
+        The work is rank-local and only the slot's 4 ranks do it (the conversion, the tests' host-copy records): the
+        caller meets every rank on the host after its admissions and before the next step (dsv41serve.worker's
+        _barrier). Without that meeting the other ranks' next launch, at depth 2 also the launch queued behind it,
+        waits on the device for the slot's chip inside the runtime's execution timeout (30 s), which a ~1M-position
+        admission of the host-copy path exceeds."""
         if not 0 <= slot < self.active_slots:
             raise ValueError(f"admit: slot {slot} outside the {self.active_slots} active slots")
         self.finish_drafts()  # DSV41_LATE_DRAFTS: no slot changes (and no conversion call) with drafts pending
@@ -574,6 +596,7 @@ class DSv41GKCore:
             smp.validate(temperature, top_p, top_k, min_p, filter_pool=smp.POOL if self.sample_filter else 0)
         if not self.sampling and not smp.is_greedy(temperature, top_k):
             raise ValueError("this DSv41GKCore was built greedy-only (DSV41_GK_SAMPLE=0)")
+        self._q_admit(slot, platform)  # queued launches: a new slot generation (an in-flight launch ran it idle)
         s = self.slots[slot]
         if s.active:  # a slot is released before it is re-admitted; anything else means two requests share it
             import logging
@@ -971,6 +994,7 @@ class DSv41GKCore:
 
     def release(self, slot: int):
         self.finish_drafts()  # DSV41_LATE_DRAFTS: no slot changes with drafts pending
+        self._q_release(slot)  # queued launches: the in-flight launch that still runs the slot's rows ends first
         self.slots[slot] = Slot()
         if slot == self.slot_id:
             # fused: the next call's drafter inputs were built at the last commit, for the request being released; an
@@ -998,6 +1022,8 @@ class DSv41GKCore:
         _nrt_prof.window(self._prof_steps, sum(1 for s in self.slots if s.active), self.rank)
         if self.fused:
             return self._step_fused(hold)
+        if self.queue_depth > 1:
+            return self._q_step(hold)
         self.finish_drafts()  # DSV41_LATE_DRAFTS: the previous drafter call's drafts, before this step's rows
         hold = frozenset(hold)
         T = [time.time()]

@@ -248,6 +248,10 @@ class DSV41GKForCausalLM(NeuronModel):
         if rank == 0:
             logger.info("%s: kernels compiled and warm in %.0fs; idle step %s ms [md, hash+engram, upload, target, "
                         "book, draft]", self.name, time.time() - t0, self.core.timing)
+        if rank == 0 and (self.core.queue_depth > 1 or self.core.queue_fallback):
+            # DSV41_QUEUE_DEPTH (dsv41gk/queue_core): step n+1 launched before step n is read; synthetic acceptance only
+            logger.warning("%s: decode launches queued at depth %d%s", self.name, self.core.queue_depth,
+                           "" if self.core.queue_depth > 1 else " (FALLBACK: %s)" % self.core.queue_fallback)
         self.engine = Engine(self.core, rank, role=self.role)
         self.runtime = _RuntimeSlot(SLOTS)
         return self.runtime

@@ -166,10 +166,20 @@ def dsv41_dspark_kernel(
     q_in_chip: int, eps: float, hc_eps: float, sinkhorn_iters: int, ep_size: int, tp_size: int, top_k: int,
     routed_scaling_factor: float, swiglu_limit: float, vocab_size: int, debug_trace: bool = False,
     _reset: bool = True,
+    # ---- queued launches (DSV41_QUEUE_DEPTH; x_shard = t_a = None): the block rows' ids [128, 1] from the host
+    # (row_host_ids fp32) or from the target call's tokens tok_in [128, 1] uint32 (row_tidx int32 >= 0), their
+    # embeddings from this rank's vocab shard embed_shard [2020, 5120] bf16; t_a = every slot's row 0
+    row_host_ids=None, row_tidx=None, tok_in=None, embed_shard=None, q_check: bool = False,
 ):
     """Returns (drafts [16, 5] fp32 token ids (identical on every rank), dwin_cache)."""
     if _reset:
         reset_trace_names()
+    tok_q = None
+    if row_tidx is not None:
+        from . import rows_device
+        rids = rows_device.token_row_ids(rows_device.host_row_ids(row_host_ids), row_tidx, tok_in)
+        x_shard = rows_device.embed_own_rows(rids, embed_shard, vocab_base, ep_group)
+        tok_q = rows_device.slot_first(rids)
     prg = nl.program_id(0)
     cfg = dict(ratio=0, kv_source=False, index_source=False, cand_source=False, cand_user=False, eps=eps,
                scale=512 ** -0.5)
@@ -255,10 +265,13 @@ def dsv41_dspark_kernel(
     mh = _sb((P_MAX, MR // P_MAX, V_S), nl.bfloat16)  # k = c * 128 + p of the 256-wide markov rank
     nisa.dma_copy(dst=mh, src=markov_head_t.ap(pattern=[[V_S, P_MAX], [P_MAX * V_S, MR // P_MAX], [1, V_S]], offset=0),
                   **_DMA)
-    tok = _sb((NSLOT, 1))
-    ti = _sb((NSLOT, 1), nl.int32)
-    nisa.dma_copy(dst=ti, src=t_a, **_DMA)
-    nisa.tensor_copy(dst=tok, src=ti)
+    if tok_q is not None:
+        tok = tok_q
+    else:
+        tok = _sb((NSLOT, 1))
+        ti = _sb((NSLOT, 1), nl.int32)
+        nisa.dma_copy(dst=ti, src=t_a, **_DMA)
+        nisa.tensor_copy(dst=tok, src=ti)
     drafts = _sb((NSLOT, NBLK))
     for i in range(NBLK):
         # markov bias of every slot's current token: embed row [256] -> @ markov_head^T shard [256, V_S]
@@ -293,5 +306,17 @@ def dsv41_dspark_kernel(
     nisa.core_barrier(data=io_drafts, cores=(0, 1))
     if debug_trace:
         return io_drafts, dwin_cache, logits, trace
+    if q_check and tok_q is not None:
+        q_ta = nl.ndarray((NSLOT, 1), dtype=nl.float32, buffer=nl.shared_hbm, name="o_q_ta")
+        if prg == 0:
+            nisa.dma_copy(dst=q_ta, src=tok_q)
+        q_x = nl.ndarray((2, H), dtype=nl.bfloat16, buffer=nl.shared_hbm, name="o_q_dx")
+        if prg == 0:
+            xj = _sb((2, H), nl.bfloat16)
+            nisa.dma_copy(dst=xj, src=x_shard)
+            nisa.dma_copy(dst=q_x, src=xj)
+        nisa.core_barrier(data=q_ta, cores=(0, 1))
+        nisa.core_barrier(data=q_x, cores=(0, 1))
+        return io_drafts, dwin_cache, q_ta, q_x
     return io_drafts, dwin_cache
 

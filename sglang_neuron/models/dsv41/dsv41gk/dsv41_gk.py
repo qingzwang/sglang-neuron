@@ -192,6 +192,11 @@ def dsv41_decode_giga_kernel_trn2(
     # row_host_ids [128, 1] fp32 / the drafter's io_drafts [16, 5] fp32 (row_didx [128, 1] int32 >= 0), embeddings from
     # this rank's vocab shard embed_shard [2020, 5120] bf16, engram windows from row_tails [16, 3] int32
     row_host_ids=None, row_didx=None, row_tails=None, embed_shard=None, io_drafts=None,
+    # ---- queued launches (DSV41_QUEUE_DEPTH, runtime_core / queue_core): the bonus-token rows from the previous target
+    # call's tokens (row_tidx [128, 1] int32 into prev_tokens [128, 1] uint32) and the carry from its compressor states
+    # (carry_idx [1, 1] int32 into prev_state [3, 8, 1024] fp32; < 0: carry_r2 from the host); q_check: the built row
+    # ids, carry and own embedding rows as the last three outputs (the in-run check of the queued inputs)
+    row_tidx=None, prev_tokens=None, carry_idx=None, prev_state=None, q_check: bool = False,
     # ---- DSV41_KV_FP8=idx: [8, 2] int32 per step, each row's FP8 index-key record offsets (code byte, scale fp32
     # element) in the ratio-2 / ratio-1 caches (host-computed: device integer math is not exact above 2^24)
     idxo_r2=None, idxo_r1=None,
@@ -216,7 +221,11 @@ def dsv41_decode_giga_kernel_trn2(
     prg = nl.program_id(0)
     if row_host_ids is not None:
         rids = rows_device.verify_row_ids(row_host_ids, row_didx, io_drafts)
+        if row_tidx is not None:
+            rids = rows_device.token_row_ids(rids, row_tidx, prev_tokens)
+            carry_r2 = rows_device.carry_rows(prev_state, carry_r2, carry_idx)
         x_shard = rows_device.embed_own_rows(rids, embed_shard, vocab_base, ep_group)
+        q_xsrc = x_shard
         if eng_limb0 is not None:
             eng_win = rows_device.windows(rids, row_tails)
     # long context: keys per lane (capacity / 8) and the lane tile of the runtime-length-bounded indexer
@@ -513,7 +522,24 @@ def dsv41_decode_giga_kernel_trn2(
     if gbad is not None:
         nisa.core_barrier(data=gbad, cores=(0, 1))
         out = out + (gbad,)
-    if moe_touched is not None:  # the touched counts stay the LAST output
+    if q_check and row_tidx is not None:
+        q_ids = nl.ndarray((128, 1), dtype=nl.float32, buffer=nl.shared_hbm, name="o_q_ids")
+        q_carry = nl.ndarray((3, 1, 1024), dtype=nl.float32, buffer=nl.shared_hbm, name="o_q_carry")
+        if prg == 0:
+            nisa.dma_copy(dst=q_ids, src=rids)
+            for j in range(3):
+                cj = nl.ndarray((1, 1024), dtype=nl.float32, buffer=nl.sbuf)
+                nisa.dma_copy(dst=cj, src=carry_r2[j])
+                nisa.dma_copy(dst=q_carry[j], src=cj)
+        q_x = nl.ndarray((2, H), dtype=nl.bfloat16, buffer=nl.shared_hbm, name="o_q_x")
+        if prg == 0:
+            xj = nl.ndarray((2, H), dtype=nl.bfloat16, buffer=nl.sbuf)
+            nisa.dma_copy(dst=xj, src=q_xsrc)
+            nisa.dma_copy(dst=q_x, src=xj)
+        for t in (q_ids, q_carry, q_x):
+            nisa.core_barrier(data=t, cores=(0, 1))
+        out = out + (q_ids, q_carry, q_x)
+    if moe_touched is not None:  # (after the queue's check outputs: the touched counts stay the LAST output)
         nisa.core_barrier(data=moe_touched, cores=(0, 1))
         out = out + (moe_touched,)
     return out

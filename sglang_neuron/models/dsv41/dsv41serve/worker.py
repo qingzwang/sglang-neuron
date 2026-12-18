@@ -777,6 +777,9 @@ class Engine:
                         w["steps"], w["ms"] / w["steps"], self.core.timing, w["slots"] / w["steps"],
                         w["tokens"] / max(1, w["slots"]), w["tokens"] / w["steps"], w["tokens"] / max(el, 1e-9),
                         self.decode_steps, self.prompt_steps)
+            if self.core.queue_depth > 1:  # queued launches: launches / reads / release waits / detector counts
+                logger.info("DSv41 GK queue (depth %d): %s, non-canonical %d, gather bad %d", self.core.queue_depth,
+                            self.core._q_stats, getattr(self.core, "_noncanon", 0), getattr(self.core, "gather_bad", 0))
             self.win = {"t0": time.time(), "steps": 0, "tokens": 0, "slots": 0, "ms": 0.0, "acc": 0, "rows": 0}
 
 
