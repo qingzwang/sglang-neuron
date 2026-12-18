@@ -776,15 +776,15 @@ One-core check of the expert kernel against the checkpoint: `tests/moe_sparse_un
 
 AgentX, 1M corpus, 1 h, AL 3.51 (InferenceX aggregated results; VALID, 0 stalls, 0 errors):
 
-| | c16 `v2fagx` | c8 `v2fc8` | c24 `<run>` | release c16 `c8agx` |
+| | c16 `v2fagx` | c8 `v2fc8` | c24 `v2fc24` | release c16 `c8agx` |
 |---|---|---|---|---|
-| TTFT mean / p50 / p90 / p95 | 0.885 / 0.634 / 1.628 / 2.308 s | `<TBD>` | `<TBD>` | 0.829 / 0.592 / 1.377 / 2.198 s |
-| interactivity (full response) p50 / p90 | **99.31 / 88.93** tok/s/user | `<TBD>` | `<TBD>` | 65.86 / 62.28 |
-| TPOT p50 / p90 | 10.1 / 11.2 ms | `<TBD>` | `<TBD>` | 15.2 / 16.0 ms |
-| e2e latency p50 / p90 | 4.10 / 23.67 s | `<TBD>` | `<TBD>` | 5.71 / 35.72 s |
-| output throughput | 565.4 tok/s | `<TBD>` | `<TBD>` | 483.2 tok/s |
-| per accelerator total / output | 2454 / 17.67 tok/s | `<TBD>` | `<TBD>` | 2042 / 15.10 |
-| decode period a call (decode log) | 33.9 ms (5.4 decoding requests on average) | `<TBD>` | `<TBD>` | 48.98 ms (step) |
+| TTFT mean / p50 / p90 / p95 | 0.885 / 0.634 / 1.628 / 2.308 s | 0.699 / 0.542 / 1.101 / 1.344 s | 1.189 / 0.816 / 2.267 / 2.933 s | 0.829 / 0.592 / 1.377 / 2.198 s |
+| interactivity (full response) p50 / p90 | **99.31 / 88.93** tok/s/user | 107.32 / 98.54 | 92.97 / 84.59 | 65.86 / 62.28 |
+| TPOT p50 / p90 | 10.1 / 11.2 ms | 9.3 / 10.1 ms | 10.8 / 11.8 ms | 15.2 / 16.0 ms |
+| e2e latency p50 / p90 | 4.10 / 23.67 s | 4.38 / 24.78 s | 5.14 / 27.20 s | 5.71 / 35.72 s |
+| output throughput | 565.4 tok/s | 309.4 tok/s | 863.0 tok/s | 483.2 tok/s |
+| per accelerator total / output | 2454 / 17.67 tok/s | 1214 / 9.67 tok/s | 4048 / 26.97 tok/s | 2042 / 15.10 |
+| decode period a call (decode log) | 33.9 ms (5.4 decoding requests on average) | 34.4 ms (2.9 decoding requests on average) | 36.5 ms | 48.98 ms (step) |
 
 c16 decode log: 0 experts dropped in 108,800 launches (variants e4 / e8 / e16 34 / 59 / 7 %), queue 108,867 launches,
 2,145 results discarded at a release, non-canonical / BAD_EVENT / out-of-vocabulary / lane-gather / timeouts 0.
