@@ -40,6 +40,13 @@ RANKS, ROWS, NSLOT, NDRAFT, H = 64, 8, 16, 5, 5120
 _BC_N = 8192  # int64 payload of the canonical broadcast
 NOISE = 128799
 IDLE_CTX = 16384  # cache capacity of a chip without a slot (active_slots < 16)
+# The position an IDLE slot's step metadata is built at (4088; before: the position the slot was left at). A never-used slot sits at position 0, so nearly all of its 8 x 512 compressed-key selections a layer are
+# missing and read the one null row: 4,096 reads of the same HBM row run at 3 KB per DMA-engine-us instead of 19
+# (packets of 0.7 us instead of 0.08), the chip finishes each attention ~43 us after the chips with a request, and
+# those wait for it at the MoE dispatch all-gather (1.7 ms a step at 8 of 16 requests; study section 35). At position
+# 4088 the slot selects 512 distinct rows of its own (idle) cache like any decoding slot; its rows write nothing
+# (OOB, as before) and nothing reads its outputs. Only the idle chips' own inputs change.
+IDLE_POS = [min(4088, IDLE_CTX - 8)]  # clamped to the cache capacity at init
 OOB = 1 << 30
 
 
@@ -141,6 +148,7 @@ class DSv41GKCore:
         na = active_slots if active_slots is not None else int(os.environ.get("DSV41_ACTIVE_SLOTS", str(NSLOT)))
         self.active_slots = max(1, min(NSLOT, na))
         self.cap = ctx if self.slot_id < self.active_slots else min(ctx, IDLE_CTX)
+        IDLE_POS[0] = max(0, min(IDLE_POS[0], self.cap - 8))
         self.dev = device or torch.device("neuron")
         self.tables = host.Tables()
         self.slots = [Slot() for _ in range(NSLOT)]
@@ -294,7 +302,7 @@ class DSv41GKCore:
     def _slot_md(me: Slot) -> dict:
         """host.slot_step of a slot; an idle slot's rows write nothing (all cache slots OOB, skipped by the kernel's
         scatters), so a released slot keeps its caches for its session's next turn (admit with rows_from)."""
-        md = host.slot_step(me.pos)
+        md = host.slot_step(me.pos if me.active else max(me.pos, IDLE_POS[0]))
         if not me.active:
             for n in ("win_slot", "comp_slot_r2", "comp_slot_r1", "idxo_r2", "idxo_r1"):
                 if n in md:
