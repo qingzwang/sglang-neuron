@@ -44,6 +44,9 @@ OOB = 1 << 30
 
 
 SYNTHETIC_SEED = int(os.environ.get("DSV41_SYNTHETIC_SEED", "0"))
+# The target attends over rows 0-5 only (dsv41_gk._ATTN_LIVE_ROWS), so a prompt run through the GK (no hand-off:
+# tests, the one-node harness) advances 6 rows a step; decoding rows are [last, d1..d5] either way
+_PROMPT_ROWS = 6
 
 
 def synthetic_accept(al: float, step: int, slot: int, ndraft: int = NDRAFT) -> int:
@@ -806,7 +809,7 @@ class DSv41GKCore:
     # ---------------- one step ----------------
     def _rows(self, s: Slot):
         if getattr(s, "pending_prompt", None):
-            rows = s.pending_prompt[:ROWS]
+            rows = s.pending_prompt[:_PROMPT_ROWS]
             return rows + [rows[-1]] * (ROWS - len(rows)), len(rows), True
         rows = [s.last] + list(s.drafts)
         k = len(rows)

@@ -53,6 +53,33 @@ _PIPE_ROWS = 31
 # programs. Row-independent arithmetic: bit-identical. Sublayer inputs are published as whole own rows; deltas load
 # the own row; engram (both rows) swaps the streams over one sendrecv and back.
 _ROWSPLIT = __import__("os").environ.get("DSV41_MHC_ROWSPLIT", "1") == "1"
+# The target's attention in its 40 layers (the drafter keeps the reference form):
+# DSV41_ATTN_NOAQ (default 1): no FP8 activation fake-quant on X, qr, o, lora: the four FP8 linears (wq_a | wkv, wq_b,
+#   wo_a, wo_b) take the bf16 activations (W8A16, as vLLM on A100 / H100). Not the reference's arithmetic (accepted on
+#   the evals). The record quantizations stay (window keys FP8 block 32, compressed keys FP4 e4m3-scaled, index keys FP4
+#   ue8m0): they are how the caches, the prefill's records and the FP8 KV hand-off are read. 0 (needs
+#   DSV41_ATTN_ROWLANE=0) restores the reference's activation quantization.
+# The score / softmax / PV work runs the 6 rows a serving step can hold ([last, d1..d5]); rows 6-7 (pads) get a zero
+#   attention output. The host feeds a prompt 6 rows a step (runtime_core._rows).
+# DSV41_ATTN_ROWLANE (default 1): the rows-over-lanes sparse core (attn_core._rl_core): after a chip all-gather of q
+#   lane t runs row t with the chip's 64 heads on 64 partitions (one key gather, one softmax) instead of every lane
+#   looping over the live rows; a second chip all-gather returns o. Every layer. The attention mixer's pieces go into
+#   the waits of the sublayer's collectives instead of the row loop (_ATTN_RL_MIX: pieces under the front's row
+#   all-gather, its lane all-gather, the q all-gather, the o all-gather, the wo_a matmuls; the rest in the output
+#   reduce-scatter's wait). The mixer has 7 pieces: the mixes (~11 us of Vector / Scalar), the split + first Sinkhorn
+#   iteration, 4 x 4 iterations (~6 us each), 3 iterations. Nothing under the front's collectives (a piece emitted
+#   after a collective can still run before its trigger: the mixes' 4 us Vector instructions delayed the row
+#   all-gather by 5 us), the mixes and the split under the q exchange, one Sinkhorn chunk under the o exchange (a
+#   second one held the o^T evacuation 5 us), the other four before the wo_a matmuls (pieces left for the
+#   reduce-scatter's wait ended after the attention and held the mixer post 4.5 us on program 0). 0 restores the row
+#   loop of each lane.
+_ATTN_NOAQ = __import__("os").environ.get("DSV41_ATTN_NOAQ", "1") == "1"
+_ATTN_ROWLANE = __import__("os").environ.get("DSV41_ATTN_ROWLANE", "1") == "1"
+_ATTN_RL_MIX = (0, 0, 2, 1, 4)
+_ATTN_LIVE_ROWS = 6
+if _ATTN_ROWLANE and not _ATTN_NOAQ:
+    raise ValueError("DSV41_ATTN_ROWLANE=1 needs DSV41_ATTN_NOAQ=1 (the o act-quant of the 64-head form is not built): "
+                     "set DSV41_ATTN_ROWLANE=0 with DSV41_ATTN_NOAQ=0")
 
 
 def _own_row(tile):
@@ -124,7 +151,7 @@ def layer_cfg(L: int, eps: float):
     ratio = RATIOS[L]
     return dict(ratio=ratio, kv_source=L in KV_SOURCES, index_source=L in INDEX_SOURCES,
                 cand_source=L == CAND_SOURCE, cand_user=L in INDEX_SOURCES and L > CAND_SOURCE, eps=eps,
-                scale=512 ** -0.5)
+                scale=512 ** -0.5, noaq=_ATTN_NOAQ, live_rows=_ATTN_LIVE_ROWS)
 
 
 @nki.jit
@@ -205,6 +232,7 @@ def dsv41_decode_giga_kernel_trn2(
     nisa.memset(dst=pre_prev[0:P_MAX, 0:TR, 0:1], value=1.0)
 
     state_r2 = io_state  # [3, 8, 1024] fp32
+    rl_sinks = attn_core.rl_gather_sinks(sinks, chip_group) if _ATTN_ROWLANE else None  # [layers, 64 heads]
     # debug trace: per layer, [attn-sublayer out, block out] mean over the streams, this rank's rows
     trace = nl.ndarray((num_layers, 2, T_SHARD, H), dtype=nl.bfloat16, buffer=nl.shared_hbm, name="o_trace") \
         if debug_trace else None
@@ -309,13 +337,23 @@ def dsv41_decode_giga_kernel_trn2(
             w["idx_wq_b"] = idx_wq_b[INDEX_SOURCES.index(L)]
         out_rows = nl.ndarray((T_SHARD, H), dtype=nl.bfloat16, buffer=nl.shared_hbm, name=unique_name(f"attn_out_L{L}"))
         bg_a = mhc.Background(mhc.mixer_gen(sf, wa, eps, hc_eps, sinkhorn_iters))
+        rl = None
+        if _ATTN_ROWLANE:
+            def _steps(n, bg=bg_a):
+                def h():
+                    for _ in range(n):
+                        bg.step()
+                return h
+            rl = dict(sinks=(rl_sinks, L), ag_hooks=(_steps(_ATTN_RL_MIX[0]), _steps(_ATTN_RL_MIX[1])),
+                      xq_hook=_steps(_ATTN_RL_MIX[2]), xo_hook=_steps(_ATTN_RL_MIX[3]),
+                      a_hook=_steps(_ATTN_RL_MIX[4]))
         nflag0 = len(indexer.LAST_FLAGS)
         nbad0 = len(indexer.LAST_BAD)
         attn_core.DBG_O_L[0] = L
         _, pos_l, mask_l, fr = attn_layer.attn_layer(
             x_rows, w, caches, step, chip_group, cfg, lb2 if ratio == 2 else lb1, kl2 if ratio == 2 else kl1,
             carried_positions=positions, cand_mask=cand_mask, out_rows=out_rows,
-            row_hook=bg_a.step, rs_hook=bg_a.finish)
+            row_hook=None if rl else bg_a.step, rs_hook=bg_a.finish, rowlane=rl)
         if cfg["index_source"]:
             positions = pos_l
         if cfg["cand_source"]:

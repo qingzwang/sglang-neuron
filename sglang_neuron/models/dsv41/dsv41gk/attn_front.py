@@ -203,6 +203,26 @@ def _scatter_idx_fp8(cache: nl.NkiTensor, rows_sb: nl.NkiTensor, offs_hbm: nl.Nk
     return w
 
 
+def _gather_rows_aq(xo, norm_w, eps, pre_normed, chip_group):
+    """The reference's form: attn_norm of the rank's rows, FP8 act-quant, one SBUF all-gather of both planes ->
+    (X [8, H] raw, Xq [8, H] act-quantized), bf16 SBUF views."""
+    both = _sb((T_SHARD, 2, H), nl.bfloat16)
+    if pre_normed:
+        nisa.tensor_copy(dst=both[0:T_SHARD, 0, 0:H], src=xo)
+        xsrc = (xo, H, 0)
+    else:
+        nw = fq.load_row_bcast(norm_w, T_SHARD, H)
+        fq.rmsnorm_rows(xo, nw, eps, out=both[0:T_SHARD, 0, 0:H])
+        xsrc = (both, 2 * H, 0)
+    # perf: the act-quant spread over 80 partitions (HBM bounce) and written straight into the gather source (exact);
+    # (on the 2 row partitions instead: measured slower, e13)
+    fq.fq_fp8_block_wide(both[0:T_SHARD, 0, 0:H], 80, 32, src=xsrc, dst=(both, 2 * H, H, both[0:T_SHARD, 1, 0:H]))
+    allr = _sb((ROWS, 2, H), nl.bfloat16)
+    ncc.all_gather(srcs=[both.reshape((T_SHARD, 2 * H))], dsts=[allr.reshape((ROWS, 2 * H))],
+                   replica_group=chip_group, collective_dim=0)
+    return allr[0:ROWS, 0, 0:H], allr[0:ROWS, 1, 0:H]
+
+
 def attn_front(
     x_rows: nl.NkiTensor,  # [2, H] bf16: this rank's attention input rows (hc_pre output, before attn_norm)
     norm_w: nl.NkiTensor,  # [H] fp32
@@ -230,6 +250,9 @@ def attn_front(
     w1_pre=None,  # perf: this lane's w1 [128, KC, N1] already in SBUF (prefetched)
     w1_s=None,  # DSV41_ATTN_FP8: [2, N1] fp32 output-column scales (w1 then holds e4m3 codes)
     idxo=None,  # DSV41_KV_FP8=idx: [8, 2] int32 record offsets of each row's index key (code byte, scale fp32)
+    noaq: bool = False,  # DSV41_ATTN_NOAQ: w1 (wq_a | wkv) on the normed rows, no FP8 activation fake-quant of X
+    ag_hooks=None,  # DSV41_ATTN_ROWLANE: (after the row all-gather's trigger, after the lane all-gather's): callables
+    # emitting independent work (mixer pieces: engine instructions only, no DMA) into the two collectives' waits
 ):
     """Returns dict of SBUF tiles: qr [8,1280] bf16, widx [8,32] bf16 (index sources), kv [8,512] bf16 (window rows),
     latent [8,512] bf16 (kv sources), state [8,1024] fp32 (ratio 2: each row's (kv|gate), the next carry)."""
@@ -240,22 +263,20 @@ def attn_front(
     # 1. attn_norm on the rank's rows, then gather the slot's 8 rows (raw and act-quantized)
     xo = _sb((T_SHARD, H), nl.bfloat16)
     nisa.dma_copy(dst=xo, src=x_rows, **_DMA)
-    both = _sb((T_SHARD, 2, H), nl.bfloat16)
-    if pre_normed:
-        nisa.tensor_copy(dst=both[0:T_SHARD, 0, 0:H], src=xo)
-        xsrc = (xo, H, 0)
+    if noaq:
+        # no activation fake-quant: the FP8 linears (wq_a | wkv) take the normed bf16 rows (W8A16, as the bf16
+        # compressor / indexer projections already do); one plane to gather instead of two
+        if pre_normed:
+            xn = xo
+        else:
+            xn = fq.rmsnorm_rows(xo, fq.load_row_bcast(norm_w, T_SHARD, H), eps)
+        X = _sb((ROWS, H), nl.bfloat16)
+        ncc.all_gather(srcs=[xn], dsts=[X], replica_group=chip_group, collective_dim=0)
+        if ag_hooks is not None:
+            ag_hooks[0]()
+        Xq = X
     else:
-        nw = fq.load_row_bcast(norm_w, T_SHARD, H)
-        fq.rmsnorm_rows(xo, nw, eps, out=both[0:T_SHARD, 0, 0:H])
-        xsrc = (both, 2 * H, 0)
-    # perf: the act-quant spread over 80 partitions (HBM bounce) and written straight into the gather source (exact);
-    # (on the 2 row partitions instead: measured slower, e13)
-    fq.fq_fp8_block_wide(both[0:T_SHARD, 0, 0:H], 80, 32, src=xsrc, dst=(both, 2 * H, H, both[0:T_SHARD, 1, 0:H]))
-    allr = _sb((ROWS, 2, H), nl.bfloat16)
-    ncc.all_gather(srcs=[both.reshape((T_SHARD, 2 * H))], dsts=[allr.reshape((ROWS, 2 * H))],
-                   replica_group=chip_group, collective_dim=0)
-    X = allr[0:ROWS, 0, 0:H]
-    Xq = allr[0:ROWS, 1, 0:H]
+        X, Xq = _gather_rows_aq(xo, norm_w, eps, pre_normed, chip_group)
 
     # 2. lane-split down projections
     xqt = _transpose_rows(Xq)
@@ -265,7 +286,7 @@ def attn_front(
     lane = _sb((ROWS, W))
     nisa.tensor_copy(dst=lane[0:ROWS, 0:n1], src=p1)
     if n2:
-        xt = _transpose_rows(X)
+        xt = xqt if noaq else _transpose_rows(X)
         p2 = _proj(xt, w2[prg], n2)
         nisa.tensor_copy(dst=lane[0:ROWS, n1:W], src=p2)
     pair = _sb((ROWS, 2, W))
@@ -275,6 +296,8 @@ def attn_front(
     full = _sb((ROWS, 4, 2, W))
     ncc.all_gather(srcs=[pair.reshape((ROWS, 2 * W))], dsts=[full.reshape((ROWS, 8 * W))],
                    replica_group=chip_group, collective_dim=1)
+    if ag_hooks is not None:
+        ag_hooks[1]()
     lanes = full.reshape((ROWS, LANES, W))
 
     def assemble(c0, width, dtype):

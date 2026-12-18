@@ -13,7 +13,7 @@ _DMA = {"dge_mode": nisa.dge_mode.none}
 
 
 def attn_layer(x_rows, w, caches, step, chip_group, layer_cfg, lane_bases, kl, carried_positions=None,
-               cand_mask=None, out_rows=None, force_positions=None, rs_hook=None, row_hook=None):
+               cand_mask=None, out_rows=None, force_positions=None, rs_hook=None, row_hook=None, rowlane=None):
     """w: dict of this layer's weights; caches: dict win / comp / idxk (HBM, mutated); step: dict of per-step
     tensors (cos_q, sin_q, cos_g, sin_g, win_slot, comp_slot, carry, win_mask, lens, last_blk);
     layer_cfg: dict(ratio, kv_source, index_source, cand_source, cand_user, eps, scale)."""
@@ -25,7 +25,8 @@ def attn_layer(x_rows, w, caches, step, chip_group, layer_cfg, lane_bases, kl, c
         comp_norm_w=w.get("comp_norm_w"), idx_wk_t=w.get("idx_wk_t"), idx_k_norm_w=w.get("idx_k_norm_w"),
         cos_g=step.get("cos_g"), sin_g=step.get("sin_g"), comp_slot=step.get("comp_slot"),
         carry_in=step.get("carry"), comp_cache=caches.get("comp"), idxk_cache=caches.get("idxk"),
-        w1_pre=w.get("w1_pre"), w1_s=w.get("w1_s"), idxo=step.get("idxo"))
+        w1_pre=w.get("w1_pre"), w1_s=w.get("w1_s"), idxo=step.get("idxo"), noaq=c.get("noaq", False),
+        ag_hooks=rowlane.get("ag_hooks") if rowlane is not None else None)
     positions, new_mask = carried_positions, None  # positions: (selection [8,16,32], key-major [128, 8, 4])
     if c["index_source"]:
         q_t = indexer.idx_query(fr["qr"], w["idx_wq_b"], fr["cos_q"], fr["sin_q"])
@@ -44,7 +45,9 @@ def attn_layer(x_rows, w, caches, step, chip_group, layer_cfg, lane_bases, kl, c
                         comp_cache=caches.get("comp") if c["ratio"] else None,
                         positions_km=positions[1] if c["ratio"] else None, rs_hook=rs_hook,
                         row_hook=row_hook, wq_pre=w.get("wq_pre"), wq_b_s=w.get("wq_b_s"),
-                        wo_a_s=w.get("wo_a_s"), wo_b_s=w.get("wo_b_s"))
+                        wo_a_s=w.get("wo_a_s"), wo_b_s=w.get("wo_b_s"), noaq=c.get("noaq", False),
+                        live_rows=c.get("live_rows", attn_core.ROWS),
+                        rowlane=dict(rowlane, lane=lane_bases[prg]) if rowlane is not None else None)
     return out_rows, positions, new_mask, fr
 
 
