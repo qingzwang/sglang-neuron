@@ -6,11 +6,13 @@ variant of a call from the number of LIVE rows (rows of decoding requests: 6 a r
 on all 64 ranks. A layer costs its static S_l slots whatever is touched, plus the overflow region's trips (6 slots a
 trip) for the touched experts beyond S_l (moe_sparse.py): no expert is dropped, whatever the sizes.
 
-DSV41_MOE_SIZES (default "exact"): a JSON table set (path), or a bare name = sizes/<name>.json of this package:
+DSV41_MOE_SIZES (default "agx"): a JSON table set (path), or a bare name = sizes/<name>.json of this package:
   {"variants": [{"name": "e4", "max_rows": 24, "sizes": [40 ints]}, ...]}     (ascending max_rows)
-The shipped set "exact": variants e4 / e8 / e16 for <= 24 / <= 48 / <= 128 live rows (4 / 8 / 16 decoding requests),
-mean 79.8 / 124.0 / 182.6 slots a layer, per layer the minimum of the expected cost (static slots against region trips)
-over AgentX and chat text. A set whose largest max_rows is below 128 gets a "full" variant (every expert in every layer)
+The default set "agx": variants e4 / e8 / e16 for <= 24 / <= 48 / <= 128 live rows (4 / 8 / 16 decoding requests),
+mean 72.3 / 109.0 / 147.2 slots a layer, per layer the minimum of the expected cost (static slots against region trips)
+over the touched counts of 487,256 served AgentX launches (c8 / c16 / c24). The earlier set "exact" (mean 79.8 / 124.0 /
+182.6, fitted on one-node gate text, which also runs prompt rows through the decode program) is kept for comparison.
+Every set gives the same outputs: only the speed changes. A set whose largest max_rows is below 128 gets a "full" variant (every expert in every layer)
 for the calls above it."""
 import json
 import os
@@ -20,7 +22,7 @@ E, GS, NL = 384, 6, 40
 
 def variants() -> list:
     """[(name, max live rows, (40 sizes))] ascending; the last holds 128 live rows."""
-    f = os.environ.get("DSV41_MOE_SIZES") or "exact"
+    f = os.environ.get("DSV41_MOE_SIZES") or "agx"
     if "/" not in f and not f.endswith(".json"):  # a table set shipped with the package: sizes/<name>.json
         f = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sizes", f + ".json")
     v = [(str(x["name"]), int(x["max_rows"]), tuple(int(s) for s in x["sizes"])) for x in json.load(open(f))["variants"]]

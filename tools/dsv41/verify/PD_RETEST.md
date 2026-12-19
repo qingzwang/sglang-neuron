@@ -45,7 +45,7 @@ driver and from it on each node, or `scp`. Check the md5 on the node against the
     bash /tmp/sglang-neuron/tools/dsv41/verify/install_clean.sh /tmp/sglang-neuron-dsv41.tgz $T
 
 Expect `INSTALL_OK ... manifest files verified` and the four package hashes
-`dsv41cp 9f683e0e dsv41pf 121597c9 dsv41gk e8c58828 dsv41serve bff131ff` (branch `dsv41-trn2-pd-decode-v2`; identical on both nodes and to the
+`dsv41cp 9f683e0e dsv41pf 121597c9 dsv41gk a2599ecc dsv41serve bff131ff` (branch `dsv41-trn2-pd-decode-v2`; identical on both nodes and to the
 one-node gate). The target must not exist: a second install goes to a new directory (and a new path recompiles).
 Install the same way on the driver, or use `$REPO` there.
 

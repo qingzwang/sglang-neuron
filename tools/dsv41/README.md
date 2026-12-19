@@ -154,7 +154,7 @@ the old value gives the old path.
 | `DSV41_LATE_DRAFTS=1` | decode (this branch): the drafter's drafts are read at the next step (before any admit / release), not inside the step; token-identical |
 | `DSV41_IDX_CAND_COMPACT=1`, `DSV41_IDX_CAND_FP32=1` | decode (this branch): index layers 24-36 score only layer 20's candidate keys, on every slot, top-512 cut on FP32 scores; not bitwise (`0` restores the full-length scan) |
 | `DSV41_IDX_ROW8=1` (`DSV41_IDX_ROW8_UT=2`) | decode (this branch, "Decode step"): the full-length scan of the index source layers (2 / 8 / 14 / 20) with the 8 rows on 8 partitions, one score write a lane tile, 8 sub-chunks a loop iteration; bitwise (`0` restores the per-group scan loop) |
-| `DSV41_MOE_SPARSE=1`, `DSV41_MOE_SIZES=exact`, `DSV41_ATTN_NOAQ=1`, `DSV41_ATTN_ROWLANE=1`, `DSV41_QUEUE_DEPTH=2` | decode (branch `dsv41-trn2-pd-decode-v2`, "Decode v2"): touched-only routed experts with the overflow region (needs the TP-sliced store), W8A16 attention activations, rows over lanes, queued launches under synthetic acceptance (with `TORCH_NEURONX_ENABLE_STREAMS=1`, set by `pd/serve_pd.sh`); not bitwise (accepted on the evals) |
+| `DSV41_MOE_SPARSE=1`, `DSV41_MOE_SIZES=agx`, `DSV41_ATTN_NOAQ=1`, `DSV41_ATTN_ROWLANE=1`, `DSV41_QUEUE_DEPTH=2` | decode (branch `dsv41-trn2-pd-decode-v2`, "Decode v2"): touched-only routed experts with the overflow region (needs the TP-sliced store), W8A16 attention activations, rows over lanes, queued launches under synthetic acceptance (with `TORCH_NEURONX_ENABLE_STREAMS=1`, set by `pd/serve_pd.sh`); not bitwise (accepted on the evals) |
 
 Already the release value in the release sources (unchanged): `DSV41CP_BOUNDED_REPLAY=1`, `DSV41CP_BOUNDED_TAIL=1`,
 `DSV41CP_EG_PREFETCH=1`, `DSV41CP_TAIL_RT=1`, `DSV41CP_SINGLE=1`, `DSV41CP_MAXP=1048576`, `DSV41CP_KV8_REC=1`,
@@ -739,7 +739,7 @@ queued launches' uploads go on a side stream) is exported by `pd/serve_pd.sh` fo
 | switch (default) | effect | off |
 |---|---|---|
 | `DSV41_MOE_SPARSE` (`1`) | touched-only routed experts (needs `$DSV41_STORE/moe_ts`, below); three target programs, ~1 min each at the first start (`DSv41 GK MOE_SPARSE: variant e16 (...) first queued launch 56.3 s`), +0.6 GB device memory a rank | `0`: the dense experts of `dsv41-trn2-pd-decode` (no TS store needed; the fallback) |
-| `DSV41_MOE_SIZES` (`exact`) | the size tables: a JSON file or a name under `dsv41gk/sizes/`; `exact` = e4 / e8 / e16, mean 79.8 / 124.0 / 182.6 slots a layer | - |
+| `DSV41_MOE_SIZES` (`agx`) | the size tables: a JSON file or a name under `dsv41gk/sizes/`; `agx` = e4 / e8 / e16, mean 72.3 / 109.0 / 147.2 slots a layer, fitted on served AgentX traffic; `exact` = the earlier 79.8 / 124.0 / 182.6 (same outputs, slower) | - |
 | `DSV41_ATTN_NOAQ` (`1`) | W8A16 attention activations | `0` (with `DSV41_ATTN_ROWLANE=0`): the reference's FP8 activation fake-quant |
 | `DSV41_ATTN_ROWLANE` (`1`) | rows over lanes | `0`: each lane loops over the rows (as before) |
 | `DSV41_QUEUE_DEPTH` (`2`) | queued launches; synthetic acceptance only (`DSV41_SYNTHETIC_AL`); anything else runs at depth 1 and logs why | `1`: the depth-1 step |
@@ -791,6 +791,27 @@ c16 decode log: 0 experts dropped in 108,800 launches (variants e4 / e8 / e16 34
 
 Accuracy through the pair's front end (real acceptance, depth 1; run `v2fev`): **GSM8K 96.89**, **MMLU-Pro standard
 1,000 85.60**, **AIME 2025 x8 pooled 74.17** (runs 74.17 / 74.58 / 73.75); release: 97.27 / 85.10 / 72.92.
+
+### With the size tables fitted on served AgentX traffic (`DSV41_MOE_SIZES=agx`, the default)
+
+The `agx` tables were fitted on the touched counts of the AgentX hours above (487,256 launches) with the same expected-cost
+rule; they give bitwise the same outputs as `exact` (logits after the prompt and tokens on the 16-prompt gate at 16 / 8
+/ 4 slots). Measured from the clean install of this branch with only the table changed, 1 h a point, 1M corpus, AL 3.51,
+fresh deployment a point, VALID, 0 errors, 0 experts dropped:
+
+| | c8 `v2sc8` | c16 `v2sc16` | c24 `v2sc24` | c32 `v2sc32` |
+|---|---|---|---|---|
+| TTFT mean / p50 / p90 / p95 | 0.668 / 0.520 / 1.021 / 1.289 s | 0.859 / 0.635 / 1.523 / 2.047 s | 1.121 / 0.782 / 2.088 / 2.758 s | 2.687 / 1.150 / 7.593 / 11.819 s |
+| interactivity (full response) p50 / p90 | 108.12 / 98.90 tok/s/user | **100.91 / 91.28** | 96.16 / 85.50 | 92.74 / 81.73 |
+| TPOT p50 / p90 | 9.2 / 10.1 ms | 9.9 / 10.9 ms | 10.4 / 11.7 ms | 10.8 / 12.2 ms |
+| e2e latency p50 / p90 | 4.31 / 24.47 s | 4.01 / 22.63 s | 5.01 / 26.61 s | 7.50 / 29.55 s |
+| output throughput | 312.0 tok/s | 567.5 tok/s | 874.6 tok/s | 1054.9 tok/s |
+| per accelerator total / output | 1221 / 9.75 tok/s | 2469 / 17.73 tok/s | 4098 / 27.33 tok/s | 5217 / 32.96 tok/s |
+| decode period a call (`exact` tables) | 34.07 ms (34.40) | 33.35 ms (33.90 / 33.94) | 35.61 ms (36.52) | 37.58 ms (not run) |
+
+At c32 requests wait for a decode slot (16 slots; the prefill's stamps give a mean wait of 1.52 s, p90 6.15 s): that,
+not the expert sizes, sets its TTFT. Accuracy with `agx` (run `v2sev`): GSM8K 97.12, MMLU-Pro standard 1,000 85.40,
+AIME 2025 x8 pooled 74.03; the outputs equal `exact`'s, so these differ from the runs above only by run-to-run batching.
 
 ### Re-test from a clean clone of this branch
 
