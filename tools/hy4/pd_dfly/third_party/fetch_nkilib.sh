@@ -1,11 +1,14 @@
 #!/bin/bash
 # fetch_nkilib.sh <target dir>: the public NKI kernel library (github.com/aws-neuron/nki-library, Apache-2.0) at the
 # commit this repository is validated against, with this repository's patch applied (nkilib_hy4.patch, next to this
-# script; 5 files):
+# script; 6 files):
 #   - Hy4's attention: learned per-head sinks in the CP combine and the sigmoid output gate before o_proj (kernel and
 #     its torch reference), the gate split over the two programs of a rank, the gate-input all-gather issued after
 #     the latent gather (models/glm53_trn2/giga_kernel: attention_block.py, mla_decode_out_proj.py and their torch
-#     references)
+#     references); two switches read at trace time, default off = the released program:
+#     HY4_GK_GATE_GATHER=tile (the gate gather's source as a small feature-major tile, so that no weight load of
+#     the query chain waits for that gather) and HY4_GK_PAIR_COPY=gpsimd (mla_decode_down_proj.py: the copies
+#     into the latent gather tile on GpSimd)
 #   - the decode MoE gate/up projection: weight prefetch, W8A8 activations, staged post-processing
 #     (experimental/kimi_k3/.../moe_tkg/mlp_tkg_gate_up_projection.py)
 # Nothing of the library is copied into this repository: the checkout goes on PYTHONPATH

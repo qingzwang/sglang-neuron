@@ -271,8 +271,28 @@ index 52ed73a..44e1ebd 100644
      return _post_process_gate_up(
          output=output,
          params=params,
+diff --git a/src/nkilib_src/nkilib/models/glm53_trn2/giga_kernel/core/attention/mla_tkg/mla_decode_down_proj.py b/src/nkilib_src/nkilib/models/glm53_trn2/giga_kernel/core/attention/mla_tkg/mla_decode_down_proj.py
+index 824018c..d349e15 100644
+--- a/src/nkilib_src/nkilib/models/glm53_trn2/giga_kernel/core/attention/mla_tkg/mla_decode_down_proj.py
++++ b/src/nkilib_src/nkilib/models/glm53_trn2/giga_kernel/core/attention/mla_tkg/mla_decode_down_proj.py
+@@ -109,8 +109,13 @@ def mla_decode_down_proj(
+     kv_row_sbuf = linear(hidden_tiles_sbuf, wkv_a, T, pe_bands=True)
+ 
+     if out_pair_sbuf is not None:
+-        nisa.tensor_copy(dst=out_pair_sbuf[0:T, 0:q], src=q_latent_sbuf[0:T, 0:q])
+-        nisa.tensor_copy(dst=out_pair_sbuf[0:T, q : q + kv], src=kv_row_sbuf[0:T, 0:kv])
++        # HY4_GK_PAIR_COPY=gpsimd (Hy4): the two copies into the gather tile wait for the projections' PE-band DMAs.
++        # Left to the compiler they go on Vector, where the first one holds the second projection's PSUM evictions
++        # (and so its band DMAs) behind the first projection's DMAs: two DMA rounds in a row. GpSimd is idle here
++        # and issues the pair gather right after them.
++        eng = dict(engine=nisa.engine.gpsimd) if __import__("os").environ.get("HY4_GK_PAIR_COPY", "") == "gpsimd" else {}
++        nisa.tensor_copy(dst=out_pair_sbuf[0:T, 0:q], src=q_latent_sbuf[0:T, 0:q], **eng)
++        nisa.tensor_copy(dst=out_pair_sbuf[0:T, q : q + kv], src=kv_row_sbuf[0:T, 0:kv], **eng)
+         return out_pair_sbuf[0:T, 0:q], out_pair_sbuf[0:T, q : q + kv]
+ 
+     q_latent_out = nl.ndarray((T, shapes.q_lora_shard), dtype=shapes.dtype, buffer=nl.shared_hbm)
 diff --git a/src/nkilib_src/nkilib/models/glm53_trn2/giga_kernel/core/attention/mla_tkg/mla_decode_out_proj.py b/src/nkilib_src/nkilib/models/glm53_trn2/giga_kernel/core/attention/mla_tkg/mla_decode_out_proj.py
-index 47779db..6cc69eb 100644
+index 47779db..627ecb4 100644
 --- a/src/nkilib_src/nkilib/models/glm53_trn2/giga_kernel/core/attention/mla_tkg/mla_decode_out_proj.py
 +++ b/src/nkilib_src/nkilib/models/glm53_trn2/giga_kernel/core/attention/mla_tkg/mla_decode_out_proj.py
 @@ -52,6 +52,9 @@ def mla_decode_out_proj(
@@ -295,7 +315,7 @@ index 47779db..6cc69eb 100644
  
      # private_hbm by default: the caller feeds this partial sum straight into a ReduceScatter, which
      # reads a per-program source.
-@@ -181,6 +187,66 @@ def _load_out_absorb(out_absorb_w: nl.NkiTensor, shapes: OutProjShape) -> nl.Nki
+@@ -181,6 +187,72 @@ def _load_out_absorb(out_absorb_w: nl.NkiTensor, shapes: OutProjShape) -> nl.Nki
      return out_absorb_t_sbuf
  
  
@@ -306,13 +326,19 @@ index 47779db..6cc69eb 100644
 +    T, Nh = shapes.num_tokens, shapes.num_heads
 +    v_head_dim = shapes.v_head_dim
 +    nV = shapes.num_v_tiles
-+    H = gate_x_sb.shape[1]
++    tiled = len(gate_x_sb.shape) == 4  # HY4_GK_GATE_GATHER=tile: [P_MAX, ranks, H / P_MAX, rows a rank], feature-major
++    H = gate_x_sb.shape[2] * P_MAX if tiled else gate_x_sb.shape[1]
 +    KH = H // P_MAX
 +    # the rows feature-major, through PSUM a bank at a time
 +    TA = T + T % 2
 +    per = max(1, 2048 // (TA * 2))
 +    xT = nl.ndarray((P_MAX, KH, T), dtype=gate_x_sb.dtype, buffer=nl.sbuf)
-+    for k0 in range(0, KH, per):
++    if tiled:
++        # already feature-major, rank by rank: one copy orders it (k, token) (token = rank rows + row)
++        ranks, ts = gate_x_sb.shape[1], gate_x_sb.shape[3]
++        nisa.tensor_copy(dst=xT.reshape((P_MAX, KH, ranks, ts)),
++                         src=gate_x_sb.ap(pattern=[[ranks * KH * ts, P_MAX], [ts, KH], [KH * ts, ranks], [1, ts]], offset=0))
++    for k0 in ([] if tiled else range(0, KH, per)):
 +        kn = min(per, KH - k0)
 +        tp = nl.ndarray((P_MAX, per, TA), dtype=gate_x_sb.dtype, buffer=nl.psum)
 +        for k in range(kn):
@@ -406,7 +432,7 @@ index 86d939d..b337337 100644
      weight = e[cp_rank] / s
      lse_combined = m.squeeze(0) + torch.log(s)
 diff --git a/src/nkilib_src/nkilib/models/glm53_trn2/giga_kernel/experimental/glm53/attention_block.py b/src/nkilib_src/nkilib/models/glm53_trn2/giga_kernel/experimental/glm53/attention_block.py
-index e9cbd24..3dec2d9 100644
+index e9cbd24..4aa8459 100644
 --- a/src/nkilib_src/nkilib/models/glm53_trn2/giga_kernel/experimental/glm53/attention_block.py
 +++ b/src/nkilib_src/nkilib/models/glm53_trn2/giga_kernel/experimental/glm53/attention_block.py
 @@ -309,7 +309,7 @@ def _pack_context_lnc2(
@@ -555,7 +581,24 @@ index e9cbd24..3dec2d9 100644
      q_lora_shard, kv_row_shard = wq_a.shape[1], wkv_a.shape[1]
      nh_out = out_absorb_w.shape[1]
      run_indexer = prev_gather_indices is None
-@@ -953,6 +989,7 @@ def _run_graph(
+@@ -950,9 +986,24 @@ def _run_graph(
+     store_rows(normed_rows, normed_tile)
+     x_sb = nl.ndarray((_P_MAX, H), dtype=x_shard.dtype, buffer=nl.sbuf)
+     nisa.dma_copy(dst=x_sb[0:T_shard, 0:H], src=normed_rows, dge_mode=nisa.dge_mode.none)
++    gate_mode = __import__("os").environ.get("HY4_GK_GATE_GATHER", "") if gate_w is not None else ""
++    gate_src_t = None
++    if gate_mode == "tile":
++        # the rank's normed rows feature-major, [P_MAX, H / P_MAX, T_shard] (element (p, k, t) = x[t, k P_MAX + p]:
++        # the layout the output gate contracts), built here while the hidden gather flies: the gate gather's source
++        # is then 2 T_shard (H / P_MAX) bytes a partition instead of the row tile x_sb, whose SBUF region is free
++        # once the hidden gather has read it
++        kh = H // _P_MAX
++        gate_ps = nl.ndarray((_P_MAX, kh, T_shard), dtype=x_shard.dtype, buffer=nl.psum)
++        for k in range(kh):
++            nisa.nc_transpose(dst=gate_ps[0:_P_MAX, k, 0:T_shard], data=x_sb[0:T_shard, k * _P_MAX : (k + 1) * _P_MAX])
++        gate_src_t = nl.ndarray((_P_MAX, kh, T_shard), dtype=x_shard.dtype, buffer=nl.sbuf)
++        nisa.tensor_copy(dst=gate_src_t, src=gate_ps)
++
      # SBUF to SBUF, so lane-local: each program gathers its own copy, and consumers load the tile.
      hidden = kernel_sbuf_tile(own_keys, "trn2_hidden", (T_query, H), x_shard.dtype)
      ncc.all_gather(srcs=[x_sb[0:T_shard, 0:H]], dsts=[hidden], replica_group=token_replica_group, collective_dim=0)
@@ -563,21 +606,56 @@ index e9cbd24..3dec2d9 100644
      if head_shard > 1 and run_indexer:
          # The indexer keys are this CP group's rows only: an on-chip gather over the CP group gives them
          # in place, without cutting the query group's tile at a runtime offset.
-@@ -974,6 +1011,13 @@ def _run_graph(
+@@ -974,6 +1025,30 @@ def _run_graph(
          out_pair_sbuf=pair_sb,
      )
      q_latent, kv_row = _gather_latents_lnc2(pair_sb, token_replica_group, token_group, q_lora_shard)
-+    if gate_w is not None:
-+        # Hy4's output gate reads the normed rows of every token the o_proj block projects (its group's ranks'); its
-+        # gather is issued here, after the latent pair gather, not ahead of the down projections' own collectives
++    def _gather_gate_rows():
++        # Hy4's output gate reads the normed rows of every token the o_proj block projects (its group's ranks')
++        if gate_src_t is not None:
++            ranks, width = num_heads // nh_out, (H // _P_MAX) * T_shard
++            gate_t = nl.ndarray((_P_MAX, ranks, H // _P_MAX, T_shard), dtype=x_shard.dtype, buffer=nl.sbuf)
++            ncc.all_gather(srcs=[gate_src_t.reshape((_P_MAX, width))], dsts=[gate_t.reshape((_P_MAX, ranks * width))],
++                           replica_group=oproj_replica_group, collective_dim=1)
++            return gate_t
 +        gate_rows = T_shard * (num_heads // nh_out)
-+        gate_x_sb = kernel_sbuf_tile(own_keys, "trn2_gate_x", (gate_rows, H), x_shard.dtype)
-+        ncc.all_gather(srcs=[x_sb[0:T_shard, 0:H]], dsts=[gate_x_sb], replica_group=oproj_replica_group,
++        gate_sb = kernel_sbuf_tile(own_keys, "trn2_gate_x", (gate_rows, H), x_shard.dtype)
++        ncc.all_gather(srcs=[x_sb[0:T_shard, 0:H]], dsts=[gate_sb], replica_group=oproj_replica_group,
 +                       collective_dim=0)
++        return gate_sb
++
++    # HY4_GK_GATE_GATHER=late: the gate gather (16 ranks, ~35 us, not needed before the exit) leaves the query chain.
++    # Issued after the latent pair gather, the weight loads of the query up-projection that the compiler places in
++    # the gather source's SBUF region wait for its end. Late: after the absorbed-head gather in a layer that reuses
++    # a selection (it flies under the core), after the indexer in a full-indexer layer.
++    # ("tile" keeps the released place: with the small source nothing of the query chain waits for the gather, it
++    # flies between the pair gather and the head gather, where no other collective and no GpSimd gather is due)
++    gate_late = gate_mode == "late"
++    if gate_w is not None and not gate_late:
++        # issued here, after the latent pair gather, not ahead of the down projections' own collectives
++        gate_x_sb = _gather_gate_rows()
  
      # Each program up-projects and absorbs half of the rank's query heads, so the two stream disjoint
      # halves of wq_b and q_absorb_w instead of both streaming all of them.
-@@ -1151,6 +1195,9 @@ def _run_graph(
+@@ -1013,6 +1088,8 @@ def _run_graph(
+     if head_shard > 1:
+         # This CP group's rows of the cache rows the query group projected.
+         kv_row_new_flat = own_rows_hbm(kv_row_new_flat, T_local, query_own_start, "trn2_kv_row_new_own")
++    if gate_mode == "late" and not run_indexer:
++        gate_x_sb = _gather_gate_rows()
+ 
+     if run_indexer:
+         idx_q_shard = idx_wq_b.shape[1]
+@@ -1049,6 +1126,8 @@ def _run_graph(
+     else:
+         gather_indices_true = prev_gather_indices
+         gather_indices_km = prev_positions_km
++    if gate_late and run_indexer:
++        gate_x_sb = _gather_gate_rows()
+ 
+     # Each program scores its own token pairs. Both outputs stay private to the program that wrote them: the CP combine below runs per
+     # program over its own window, so neither core ever reads the other's attention results.
+@@ -1151,6 +1230,9 @@ def _run_graph(
          cp_degree=cp_degree,
          nh_out=nh_out,
          latent_dim=kv_lora_rank,
@@ -587,7 +665,7 @@ index e9cbd24..3dec2d9 100644
      )
  
  
-@@ -1218,9 +1265,15 @@ def glm53_dsa_attention_decode_layer_trn2_kernel(
+@@ -1218,9 +1300,15 @@ def glm53_dsa_attention_decode_layer_trn2_kernel(
      query_slot: nl.NkiTensor = None,
      idx_rr_block: int = 0,
      x_tile: nl.NkiTensor = None,
@@ -603,7 +681,7 @@ index e9cbd24..3dec2d9 100644
      The 64-rank-per-node LNC2 contract runs at ``T_shard=2`` with CP4 and key4, or ``T_shard=1`` with CP8
      and key8. A CP group holds one sequence of 8 rows.
  
-@@ -1395,6 +1448,8 @@ def glm53_dsa_attention_decode_layer_trn2_kernel(
+@@ -1395,6 +1483,8 @@ def glm53_dsa_attention_decode_layer_trn2_kernel(
          prev_positions_km=prev_positions_km,
          positions_km_out=positions_km_out,
          selection_carry=selection_carry,

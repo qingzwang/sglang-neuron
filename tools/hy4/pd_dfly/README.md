@@ -53,7 +53,7 @@ Pinned dependencies (installed by `install/install_node.sh`):
 |---|---|
 | SGLang | `sgl-project/sglang` @ `43881a719e`, unmodified |
 | SGLang-neuron | this checkout |
-| NKI kernel library | `aws-neuron/nki-library` @ `7c9c5314` + `third_party/nkilib_hy4.patch` (5 files: Hy4's attention sinks and output gate, the MoE gate/up projection) |
+| NKI kernel library | `aws-neuron/nki-library` @ `7c9c5314` + `third_party/nkilib_hy4.patch` (6 files: Hy4's attention sinks and output gate, the MoE gate/up projection, the attention switches of section 11.4) |
 | serving venv | `install/requirements-sdk234.txt` from PyPI + a `.pth` onto the AMI's Neuron venv |
 | NIXL | 1.5.0 built without etcd by this repository's `tools/build_nixl.sh` |
 
@@ -346,6 +346,31 @@ AgentX c16, 30 min, accept length 3.76, sparse + depth 2 (12-20, 0 errors in bot
 | step period mean / p50 | 78.32 / 78.86 ms | 76.98 / 76.91 ms |
 | experts touched a layer, mean | 140.3 | 120.2 |
 | layer-calls that enter the overflow region | 10.2 % | 4.7 % |
+
+### 11.4 Attention: `HY4_GK_GATE_GATHER=tile`, `HY4_GK_PAIR_COPY=gpsimd`
+
+Both default unset (the traced program is then the released one) and read when the kernel is traced; they are in the
+library patch. In the released program the compiler places three weight tiles of the query up-projection in the SBUF
+region of the output gate's 16-rank all-gather source (the normed rows), so those loads wait for that gather to end.
+`HY4_GK_GATE_GATHER=tile` gives the gather a small feature-major source tile of its own (the gather stays where it
+is; the output gate orders the gathered tile with one copy instead of 48 transposes). `HY4_GK_PAIR_COPY=gpsimd` puts
+the two copies into the latent-pair gather tile on GpSimd. (`HY4_GK_GATE_GATHER=late` issues the gather later
+instead: measured, no gain.) Per layer on a 22-layer profile at 16 live slots: selection-reusing layer 844.5 ->
+809.5 us, full-indexer layer 1194.0 -> 1154.3 us.
+
+78 layers, sparse + depth 2 + `HY4_DFLY_LIVE_DRAFTS=4`, fresh pair each (12-20):
+
+| | switches unset | `tile` + `gpsimd` |
+|---|---|---|
+| step period p50 at 1 / 4 / 8 / 12 / 16 live slots (GSM8K loads) | 72.35 / 72.53 / 76.32 / 80.16 / 79.86 ms | 71.05 / 71.22 / 75.25 / 78.65 / 78.39 ms |
+| GSM8K (1319, c16) | 96.1 - 96.4 % (earlier runs) | 95.91 %, 96.13 % (two runs) |
+| AgentX c16, 30 min, accept length 3.76: interactivity p50 / p90 | 46.65 / 43.91 tok/s/user | 47.48 / 44.66 |
+| TPOT p50 / p90 | 21.44 / 22.77 ms | 21.06 / 22.39 ms |
+| errors | 0 / 846 | 0 / 847 |
+
+One request at a time the outputs are identical (40 of 40 GSM8K items); under concurrency they differ as two runs of
+the same build do. Not run on a device: the dense build with these switches (it compiles), MMLU-Pro, AIME, the 1-hour
+AgentX.
 
 Final gates of `HY4_GK_MOE_SPARSE=1 HY4_GK_QUEUE_DEPTH=2` (12-20, SDK 2.34, fresh pair; release = the same day's
 code with both switches off):
