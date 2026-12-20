@@ -191,10 +191,10 @@ def hy4_dfly_decode_giga_kernel_trn2(
     gamma_all: nl.NkiTensor,
     router_weights_all: nl.NkiTensor,
     router_bias_all: nl.NkiTensor,
-    routed_gate_up_weights_all: nl.NkiTensor,
-    routed_gate_up_weights_scale_all: nl.NkiTensor,
-    routed_down_weights_all: nl.NkiTensor,
-    routed_down_weights_scale_all: nl.NkiTensor,
+    routed_gate_up_weights_all: nl.NkiTensor,  # None with moe_sizes (touched-only experts)
+    routed_gate_up_weights_scale_all: nl.NkiTensor,  # None with moe_sizes (touched-only experts)
+    routed_down_weights_all: nl.NkiTensor,  # None with moe_sizes (touched-only experts)
+    routed_down_weights_scale_all: nl.NkiTensor,  # None with moe_sizes (touched-only experts)
     shared_gate_up_weights_all: nl.NkiTensor,
     shared_gate_up_weights_scale_all: nl.NkiTensor,
     shared_down_weights_all: nl.NkiTensor,
@@ -312,6 +312,17 @@ def hy4_dfly_decode_giga_kernel_trn2(
     dfly_in_kernel_drafts: bool = False,
     dfly_num_drafts: int = 6,
     dfly_pad_id: int = 120009,
+    moe_ts_gu0: nl.NkiTensor = None,
+    moe_ts_gu1: nl.NkiTensor = None,
+    moe_ts_gu2: nl.NkiTensor = None,
+    moe_ts_dn0: nl.NkiTensor = None,
+    moe_ts_dn1: nl.NkiTensor = None,
+    moe_tsc: nl.NkiTensor = None,
+    moe_ctab: nl.NkiTensor = None,
+    moe_live: nl.NkiTensor = None,
+    moe_io_touched: nl.NkiTensor = None,
+    moe_sizes: tuple = (),
+    moe_shared_first: bool = False,
 ):
     """Run a contiguous Hy4 model-layer window on one rank (two LNC2 programs).
 
@@ -423,6 +434,20 @@ def hy4_dfly_decode_giga_kernel_trn2(
                       f"{_ERROR_PREFIX} export_full_layers must be full-indexer layers")
         selections_out = nl.ndarray((len(export_full_layers), spec, index_topk), dtype=nl.int32,
                                     buffer=nl.shared_hbm, name=unique_name("hy4_dfly_selections_out"))
+    # HY4_GK_MOE_SPARSE: touched-only routed experts (moe_sparse.py). moe_sizes = the compiled slot count of every MoE
+    # layer (this program variant); moe_ts_* the TP-sliced store's tensors (hy4store/store_moe_ts.py), moe_live [128, 1]
+    # fp32 the step's live-row mask, moe_io_touched [77, 4] fp32 the persistent output (per program: experts touched
+    # by a live row, overflow-region trips), written in place.
+    moe_sizes = tuple(int(k) for k in moe_sizes)
+    if moe_sizes:
+        from hy4kern import moe_sparse as _ms
+
+        kernel_assert(len(moe_sizes) == sum(1 for p_ in plan if not p_[1]) and layer_offset == 0,
+                      f"{_ERROR_PREFIX} moe_sizes: one size a MoE layer of the whole model")
+        # (the selection's constant tiles are loaded by each MoE layer: held for the whole call, their 11 KB a
+        # partition did not fit next to the attention's kernel-lifetime state - the backend's SBUF allocation failed)
+        moe_gu = [t.view(nl.float8_e4m3) for t in (moe_ts_gu0, moe_ts_gu1, moe_ts_gu2) if t is not None]
+        moe_dn = [t.view(nl.float8_e4m3) for t in (moe_ts_dn0, moe_ts_dn1) if t is not None]
     shared_state = _SHARED_ATTN_STATE != "0" or idx_rr_block > 0
     own_keys = AttentionState() if _SHARED_ATTN_STATE == "1" else None
     selection_carry = None
@@ -520,6 +545,39 @@ def hy4_dfly_decode_giga_kernel_trn2(
                 eps=rms_norm_eps,
                 add_residual=False,
             )
+        elif moe_sizes:
+            mlp_out = hy4_moe_decode_layer(
+                x_shard=x_rows,
+                gamma=gamma_all[sparse_index],
+                router_weights=router_weights_all[sparse_index],
+                router_bias=router_bias_all[sparse_index],
+                routed_gate_up_weights=None,
+                routed_gate_up_weights_scale=None,
+                routed_down_weights=None,
+                routed_down_weights_scale=None,
+                shared_gate_up_weights=shared_gate_up_weights_all.view(nl.float8_e4m3)[sparse_index],
+                shared_gate_up_weights_scale=shared_gate_up_weights_scale_all[sparse_index],
+                shared_down_weights=shared_down_weights_all.view(nl.float8_e4m3)[sparse_index],
+                shared_down_weights_scale=shared_down_weights_scale_all[sparse_index],
+                shared_affinities=shared_affinities,
+                rank_id=rank_id,
+                shared_rank_id=shared_rank_id,
+                ep_replica_group=ep_replica_group,
+                tp_replica_group=tp_replica_group,
+                ep_size=ep_size,
+                tp_size=tp_size,
+                top_k=top_k,
+                eps=rms_norm_eps,
+                routed_scaling_factor=routed_scaling_factor,
+                swiglu_limit=swiglu_limit,
+                sparse=dict(
+                    size=moe_sizes[sparse_index], layer=sparse_index, ctab=moe_ctab, live=moe_live,
+                    tgu=moe_gu[sparse_index // _ms.LSPLIT], tdn=moe_dn[sparse_index // _ms.LSPLIT_DN], tsc=moe_tsc,
+                    gu_base=(sparse_index % _ms.LSPLIT) * _ms.E * 2 * _ms.P,
+                    dn_base=(sparse_index % _ms.LSPLIT_DN) * _ms.E * 2 * _ms.SW,
+                    touched=None if moe_io_touched is None else moe_io_touched[sparse_index:sparse_index + 1, 0:4],
+                    shared_first=moe_shared_first),
+            )
         else:
             mlp_out = hy4_moe_decode_layer(
                 x_shard=x_rows,
@@ -569,6 +627,11 @@ def hy4_dfly_decode_giga_kernel_trn2(
         results.append(dfly_hidden)
     if dfly_drafts is not None:
         results.append(dfly_drafts)
+    if moe_sizes and moe_io_touched is not None:
+        # written in place by the MoE layers (each program its two columns); after the drafts, so the outputs the
+        # runtime indexes (0, 4, 6, -2, -1) keep their places
+        nisa.core_barrier(data=moe_io_touched, cores=_LNC_CORES)
+        results.append(moe_io_touched)
     if lm_head_weight_t is not None:
         kernel_assert(hc_head_fn is not None and model_norm_w is not None, f"{_ERROR_PREFIX} the head needs its mixer")
         rows = _gather_head_rows(out, vocab_replica_group, T, H)
@@ -600,6 +663,8 @@ def hy4_dfly_decode_giga_kernel_trn2(
             outs.append((dfly_io_hidden, "cols"))
         if dfly_drafts is not None:
             outs.append((dfly_io_drafts, "all"))
+        if moe_sizes and moe_io_touched is not None:
+            outs.append(None)
         if lm_head_weight_t is not None:
             outs += [(dfly_io_logits, "cols"), (dfly_io_tokens, "all")]
         final = []

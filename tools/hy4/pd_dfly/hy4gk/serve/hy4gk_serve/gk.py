@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -20,6 +21,12 @@ SPARSE_W = ("gamma_all", "router_weights_all", "router_bias_all", "routed_gate_u
             "routed_gate_up_weights_scale_all", "routed_down_weights_all", "routed_down_weights_scale_all",
             "shared_gate_up_weights_all", "shared_gate_up_weights_scale_all", "shared_down_weights_all",
             "shared_down_weights_scale_all")
+# HY4_GK_MOE_SPARSE=1 (default 0): touched-only routed experts (hy4kern/moe_sparse.py). The dense routed-expert
+# weights are then not loaded; the TP-sliced store (hy4store/store_moe_ts.py; HY4_GK_STORE_TS, default store78ts next
+# to HY4_GK_STORE) is, with the selection's constant table and the touched-count output buffer.
+MOE_SPARSE = os.environ.get("HY4_GK_MOE_SPARSE", "0") == "1"
+ROUTED_W = ("routed_gate_up_weights_all", "routed_gate_up_weights_scale_all", "routed_down_weights_all",
+            "routed_down_weights_scale_all")
 IDX_W = ("idx_wq_b_all", "idx_wk_all", "idx_k_norm_w_all", "idx_k_norm_b_all", "idx_weights_proj_all")
 DENSE_W = ("dense_gamma_all", "dense_gate_weights_all", "dense_up_weights_all", "dense_down_weights_all")
 PER_STEP = ("x_shard", "cos", "sin", "idx_cos", "idx_sin", "positions", "kv_new_slot_mapping",
@@ -63,12 +70,34 @@ def load_weights(store: Path, rank: int, layers: int) -> dict:
     w = {n: take(n, ms) for n in ATTN_W}
     w["input_norm_w_all"] = w["input_norm_w_all"].astype(np.float32)
     w.update({n: take(n, [full_store.index(m) for m in ms if is_full(m)]) for n in IDX_W})
-    w.update({n: take(n, [m for m in ms if m >= DENSE_LAYERS]) for n in SPARSE_W})
+    w.update({n: take(n, [m for m in ms if m >= DENSE_LAYERS]) for n in SPARSE_W
+              if not (MOE_SPARSE and n in ROUTED_W)})
+    if MOE_SPARSE:
+        w.update(load_moe_ts(store, rank, layers))
     w.update({n: take(n, [m for m in ms if m < DENSE_LAYERS]) for n in DENSE_W})
     for n in ("hc_head_fn", "hc_head_affine", "model_norm_w"):
         w[n] = np.ascontiguousarray(arr(n))
     w["lm_head_weight_t"] = np.ascontiguousarray(arr("lm_head_w_t"))
     return w
+
+
+def load_moe_ts(store: Path, rank: int, layers: int) -> dict:
+    """The touched-only experts' resident inputs of one rank: the TS store's tensors (memmaps), the layer scales, the
+    selection's constant table and the [77, 4] touched-count output buffer (written in place every call)."""
+    from hy4kern import moe_sparse as MS
+    from hy4store import store_moe_ts as ST
+
+    ts = Path(os.environ.get("HY4_GK_STORE_TS") or (Path(store).parent / "store78ts"))
+    meta = json.loads((ts / ST.META).read_text())
+    if not meta.get("complete") or layers - DENSE_LAYERS != MS.NL:
+        raise ValueError(f"HY4_GK_MOE_SPARSE: {ts} is not a complete TS store of the {MS.NL + DENSE_LAYERS}-layer model")
+    st = ST.load_rank(str(ts), rank)
+    out = {f"moe_ts_gu{k}": st[n] for k, (n, _) in enumerate(ST.gu_files())}
+    out.update({f"moe_ts_dn{k}": st[n] for k, (n, _) in enumerate(ST.dn_files())})
+    out["moe_tsc"] = np.ascontiguousarray(st["tsc"], dtype=np.float32)
+    out["moe_ctab"] = MS.const_table()
+    out["moe_io_touched"] = np.zeros((MS.NL, 4), np.float32)
+    return out
 
 
 def static_inputs(rank: int, layers: int, context: int, store: Path, kv_scale: float = KV_SCALE):

@@ -34,6 +34,7 @@ import nki.isa as nisa
 import nki.language as nl
 from nki.collectives import ReplicaGroup
 
+from hy4kern import moe_sparse as _sparse
 from hy4kern.expert_mlp import expert_rows_lnc2
 from hy4kern.nk import mlp_tkg_gate_up_projection as _gate_up_proj
 from hy4kern.nk import w8a8_quant as _w8a8_mod
@@ -395,6 +396,7 @@ def _glm53_moe_decode_layer_dp_tp_ep_fp8_impl(
     ep_inter_replica_group: ReplicaGroup | None = None,
     ep_intra_replica_group: ReplicaGroup | None = None,
     swiglu_limit: float = 0.0,
+    sparse: dict | None = None,
 ):
     """Run one rank of the Trn2 GLM5.2 FP8 decode MoE block implementation.
 
@@ -421,6 +423,13 @@ def _glm53_moe_decode_layer_dp_tp_ep_fp8_impl(
     """
     T_shard, H = x_shard.shape
     E = router_weights.shape[-1]
+    if sparse is not None:
+        # touched-only routed experts (moe_sparse.py, HY4_GK_MOE_SPARSE): no dense routed weights; ``sparse`` =
+        # dict(size, layer, ctab, live, tgu, tdn, tsc, gu_base, dn_base, touched, shared_first)
+        return _moe_layer_sparse(
+            x_shard, gamma, router_weights, router_bias, shared_gate_up_weights, shared_gate_up_weights_scale,
+            shared_down_weights, shared_down_weights_scale, rank_id, shared_rank_id, ep_replica_group, ep_size,
+            tp_size, top_k, eps, routed_scaling_factor, residual, swiglu_limit, sparse)
     E_L, _, _, I = routed_gate_up_weights.shape
     I_sh = shared_gate_up_weights.shape[-1]
     T_ep = T_shard * ep_size
@@ -668,6 +677,115 @@ def _glm53_moe_decode_layer_dp_tp_ep_fp8_impl(
     return out, affinities_out
 
 
+def _moe_layer_sparse(x_shard, gamma, router_weights, router_bias, shared_gate_up_weights,
+                      shared_gate_up_weights_scale, shared_down_weights, shared_down_weights_scale, rank_id,
+                      shared_rank_id, ep_replica_group, ep_size, tp_size, top_k, eps, routed_scaling_factor, residual,
+                      swiglu_limit, sparse):
+    """The MoE layer with touched-only routed experts (moe_sparse.py). Head, dispatch, shared expert and combine are
+    the dense layer's, instruction for instruction (split MoE head, FP8 dispatch, one EP AllGather, the shared expert
+    riding the EP ReduceScatter); between the dispatch and the combine the routed partial comes from this rank's
+    column slice of the layer's selected expert slots instead of its 4 whole experts:
+
+      selection (first half)   keys / ranks / one-hot from the gathered affinities and the live-row mask
+      own lane, peer lane      this program's dispatched FP8 rows (as the dense layer), the peer lane's (whole slots)
+      selection (second half)  compacted affinities, slot ids, gather offset tiles
+      routed_rows              the slot loop (+ the overflow region)
+
+    ``sparse["shared_first"]``: the shared expert ahead of the slot loop (its matmuls run while the first gathers are
+    in flight) instead of after it."""
+    T_shard, H = x_shard.shape
+    E = router_weights.shape[-1]
+    T_ep = T_shard * ep_size
+    size = int(sparse["size"])
+    kernel_assert((H, E, T_ep) == (_sparse.H, _sparse.E, _sparse.T) and size % _sparse.GS == 0 and 0 < size <= E,
+                  f"{_ERROR_PREFIX} sparse experts: shapes {(H, E, T_ep)} / size {size}")
+    kernel_assert(nl.num_programs(axes=0) == 2 and x_shard.dtype == nl.bfloat16 and T_shard % 2 == 0,
+                  f"{_ERROR_PREFIX} sparse experts: LNC2, bf16 rows, an even number of rows a rank")
+    kernel_assert(ep_replica_group._value == [list(range(ep_size))],
+                  f"{_ERROR_PREFIX} EP group must list all {ep_size} ranks in order")
+    _rH1 = H // _P_MAX
+    _rH1h = _rH1 // 2
+    _prg = nl.program_id(0)
+    # the selection's constant tiles and the live-row stationary, this layer's own (issued first: they stream under
+    # the head)
+    consts = _sparse.begin(sparse["ctab"], sparse["live"])
+    # ---- split MoE head (the dense layer's)
+    _rw_half = nl.ndarray((_P_MAX, _rH1h, E), dtype=nl.bfloat16, buffer=nl.sbuf)
+    nisa.dma_copy(dst=_rw_half, src=router_weights.ap(pattern=[[E, _P_MAX], [_P_MAX * E, _rH1h], [1, E]],
+                                                      offset=_prg * (H // 2) * E),
+                  dge_mode=nisa.dge_mode.none)
+    normed_shared = nl.ndarray((T_shard, H), dtype=x_shard.dtype, buffer=nl.shared_hbm,
+                               name=unique_name("normed_shared"))
+    x_sb = _assemble_full_input_program0_lnc2(x_shard=x_shard, rows=T_shard, columns=H, both=True)
+    rmsnorm_inplace(x_sb[0:_P_MAX, 0:H], load_gamma_broadcast(gamma, T_shard), T_shard, eps)
+    Hh = H // 2
+    W = Hh + 4 + E
+    packed_shared = nl.ndarray((T_shard, W), dtype=x_shard.dtype, buffer=nl.shared_hbm,
+                               name=unique_name("packed_rows_fp8"))
+    if _prg == 0:
+        _quant_lane_to_packed(x_sb[0:T_shard, 0:Hh], packed_shared, 0, T_shard, H, W, x_shard.dtype)
+    _c0 = _prg * Hh
+    x_t = transpose_into_k_tiles(x_sb[0:T_shard, _c0 : _c0 + Hh], T_shard)
+    part = _router_partial_logits(_rw_half, T_shard, E, _rH1h, x_t)
+    peer = nl.ndarray((T_shard, E), dtype=nl.float32, buffer=nl.sbuf)
+    nisa.sendrecv(src=part, dst=peer, send_to_rank=1 - _prg, recv_from_rank=1 - _prg, pipe_id=_ROUTER_SPLIT_PIPE_ID)
+    if _prg == 1:
+        _quant_lane_to_packed(x_sb[0:T_shard, Hh:H], packed_shared, 1, T_shard, H, W, x_shard.dtype)
+    if _prg == 0:
+        logits = nl.ndarray((T_shard, E), dtype=nl.float32, buffer=nl.sbuf)
+        nisa.tensor_tensor(dst=logits, data1=part, data2=peer, op=nl.add)
+        scores = nl.ndarray((T_shard, E), dtype=nl.float32, buffer=nl.sbuf)
+        nisa.activation(dst=scores, op=nl.sigmoid, data=logits)
+        aff_sb = _glm53_router_topk_program0(
+            normed=normed_shared, router_weights=router_weights, router_bias=router_bias, expert_affinities=None,
+            expert_index=None, top_k=top_k, routed_scaling_factor=routed_scaling_factor, scores_sbuf=scores)
+        nisa.dma_copy(dst=packed_shared[0:T_shard, Hh + 4 : W], src=aff_sb[0:T_shard, 0:E])
+    # shared expert first: its gate/up weight chunks are issued here, ahead of the dispatch all-gather, and stream
+    # under it (as the dense layer prefetches its first routed expert)
+    _pf_tiles = (_prefetch_first_expert(shared_gate_up_weights, H, _PREFETCH_CHUNKS)
+                 if sparse.get("shared_first") else None)
+    nisa.core_barrier(data=packed_shared, cores=_LNC_CORES)
+    # ---- EP dispatch
+    packed_ep = _all_gather_shared_lnc2(src=packed_shared, dst_rows=T_ep, replica_group=ep_replica_group,
+                                        name="packed_ep")
+    ranked = _sparse.select_rank(size, packed_ep[0:T_ep, Hh + 4 : W], consts, sparse.get("touched"))
+    hidden_sb = _load_program0_hidden_shard_lnc2(gathered=packed_ep.view(nl.float8_e4m3)[0:T_ep, 0:H],
+                                                 pipe_id=_HIDDEN_EP_RELAY_PIPE_ID)
+    hidden_sb = _fp8_dispatch_act_lnc2(hidden_sb, packed_ep, H, T_ep, x_shard.dtype)
+    peer_rows = _sparse.peer_lane(packed_ep, H, T_ep)
+    sel = _sparse.select_tiles(size, ranked, consts, sparse["gu_base"], sparse["dn_base"])
+
+    def shared_rows():
+        return _row_moe_tkg_lnc2(
+            hidden_sb=hidden_sb, expert_gate_up_weights=shared_gate_up_weights,
+            expert_gate_up_weights_scale=shared_gate_up_weights_scale, expert_down_weights=shared_down_weights,
+            expert_down_weights_scale=shared_down_weights_scale,
+            expert_affinities=_tp_group_row_mask_lnc2(rank_id, tp_size, T_shard, T_ep, 1),
+            expert_index=nl.ndarray((T_ep, 1), dtype=nl.int32, buffer=nl.sbuf), rank_id=shared_rank_id,
+            mask_unselected_experts=False, down_column_tiling=True, output_in_sbuf=True)
+
+    shared_sb = None
+    if sparse.get("shared_first"):
+        _gate_up_proj.arm_prefetch(_pf_tiles)  # taken by the shared expert's gate/up projection
+        shared_sb = shared_rows()
+    _, xq_sb, s_col_sb = _w8a8_mod._cache[id(hidden_sb)]  # this program's dispatched FP8 rows and row scales
+    routed_sb = _sparse.routed_rows(size, xq_sb, s_col_sb, peer_rows, sparse["tgu"], sparse["tdn"], sparse["tsc"],
+                                    sparse["layer"], sel, swiglu_limit)
+    if shared_sb is None:
+        shared_sb = shared_rows()
+    nisa.tensor_tensor(dst=routed_sb, data1=routed_sb, data2=shared_sb, op=nl.add)
+    # ---- EP combine (the dense layer's)
+    routed_source = nl.ndarray((T_ep, H), dtype=x_shard.dtype, buffer=nl.shared_hbm,
+                               name=unique_name("routed_source"))
+    _publish_halves_program0_lnc2(routed_sb, routed_source, _ROUTED_RS_SOURCE_RELAY_PIPE_ID)
+    nisa.core_barrier(data=routed_source, cores=_LNC_CORES)
+    routed_shard = _reduce_scatter_moe_output_lnc2(partial=routed_source, output_rows=T_shard,
+                                                   replica_group=ep_replica_group, name="routed_shard")
+    out = nl.ndarray((T_shard, H), dtype=x_shard.dtype, buffer=nl.shared_hbm, name=unique_name("moe_layer_out"))
+    _add_lane_owned_hidden_lnc2(routed=routed_shard, shared=None, out=out, residual=residual)
+    return out, None
+
+
 def _fp8_dispatch_act_lnc2(hidden_f8, packed_ep, H, T_ep, io_dtype):
     """FP8 dispatch: this PNC's gathered FP8 lane [128, T, H1] and its scale column -> the W8A8 activation
     (xq [128, K, T], s [T, 1]) registered for a stand-in io-dtype hidden of the same shape, which the expert calls
@@ -727,6 +845,7 @@ def hy4_moe_decode_layer(
     ep_inter_replica_group: ReplicaGroup | None = None,
     ep_intra_replica_group: ReplicaGroup | None = None,
     swiglu_limit: float = 0.0,
+    sparse: dict | None = None,
 ):
     """Run the giga-internal MoE block without publishing unused affinities.
 
@@ -760,6 +879,7 @@ def hy4_moe_decode_layer(
         ep_inter_replica_group=ep_inter_replica_group,
         ep_intra_replica_group=ep_intra_replica_group,
         swiglu_limit=swiglu_limit,
+        **({} if sparse is None else {"sparse": sparse}),
     )
     return out
 

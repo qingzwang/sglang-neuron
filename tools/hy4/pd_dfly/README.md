@@ -91,9 +91,12 @@ If the model finished downloading after the install, create the text directory b
 ### 3.2 Decode node: weight stores (once, CPU only, ~30 min)
 
 ```bash
-bash $REPO/install/build_stores.sh all      # store78 (1.1 TB) -> store78row (725 GB + symlinks) -> dfly/store_dfly (52 GB)
+bash $REPO/install/build_stores.sh all      # store78 (1.1 TB) -> store78row (725 GB + symlinks) -> store78ts (694 GB) -> dfly/store_dfly (52 GB)
 bash $REPO/install/build_stores.sh check    # both stamps must "match the measured stamp"
 ```
+
+`store78ts` is read only with `HY4_GK_MOE_SPARSE=1` (section 11); `SKIP_TS=1 ... all` leaves it out, `... ts` builds
+it alone (~17 min, ends with `STORE_TS_CHECK OK`). The decode node needs ~2.6 TB for the three stores.
 
 `store78row` symlinks into `store78` by absolute path: keep both where they were built.
 
@@ -283,3 +286,81 @@ the MoE expert projections, the dense block, norms and the drafter helpers; `fet
 verifies the patched files. The prefill kernels under `hy4pf/hy4pf/glm_kernels/`, the decode MoE layer
 (`hy4kern/moe.py`) and the store sharding functions (`hy4store/weights.py`, `topology.py`) are adapted from the GLM-5.2
 Trn2 kernels and host code and are carried in this repository as source.
+
+## 11. Decode v2 switches (off by default)
+
+Two changes to the decode step, ported from the DSv4.1 decode v2 (`dsv41-trn2-pd-decode-v2`). With both off the
+decode kernel's IR is the release's (checked on the traced 78-layer program) and so is the host step.
+
+### 11.1 Touched-only routed experts: `HY4_GK_MOE_SPARSE=1`
+
+The release evaluates this rank's 4 whole routed experts on all 128 gathered rows in every MoE layer: 151 MB of expert
+weights a layer and rank, whatever is routed. With the switch every rank holds its 1/64 intermediate-column slice of
+ALL 256 experts (the TP-sliced store `store78ts`) and evaluates per layer only expert "slots": the experts in order of
+the summed routing weight of the step's live rows. A layer runs a compiled number of slots (8-slot groups) and, when
+more experts are touched, an overflow region of 8-slot trips for the rest, so no routed expert is dropped and the
+result is bitwise the one of a size that never overflows. Selection, gathers and the slot loop are on the device
+(`hy4kern/moe_sparse.py`, adapted from DSv4.1's `dsv41gk/moe_sparse.py`); the 64 ranks' partials sum in the layer's
+reduce-scatter as before. The dense routed weights are not loaded (HBM as the release).
+
+| | |
+|---|---|
+| store | `bash install/build_stores.sh ts` (part of `all`): `store78ts`, 694 GB, ~17 min; `HY4_GK_STORE_TS` overrides the path (default: next to `HY4_GK_STORE`). Requantized from the checkpoint at one FP8 scale a layer and projection; the build ends with a check against the checkpoint and `store78row` (`STORE_TS_CHECK OK`: output error 4.4 %, the same as the row-FP8 store's) and drops the page cache (the Neuron runtime's 4 MB host allocations fail at server start behind 700 GB of cached store files) |
+| sizes | `HY4_GK_MOE_SIZES`: a table set of `hy4kern/sizes/` (default `agx`: three program variants for <= 4 / 8 / 16 live request slots, mean 104.5 / 148.8 / 183.3 slots a layer, fitted on served AgentX traffic by `tools/moe_sizes_fit.py`; `agx4` adds a variant for one live slot), a JSON path, `full` (256 slots in every layer: the never-overflow reference) or a number. One decode program a variant: +3.5 min of start-up and 0.45-0.6 GB of HBM a rank each (three: 1.49 GB of the 3.8 GB free); the runtime picks the variant of a step from its live request slots |
+| order | `HY4_GK_MOE_SP_SHARED_FIRST` (default 1): the shared expert ahead of the slots, its weights prefetched under the dispatch all-gather |
+| logs | rank 0: `Hy4 GK MOE_SPARSE: ... experts dropped 0, region_wrong 0, programs disagree 0 ...` every `HY4_GK_MOE_LOG_EVERY` (1024) steps and at any drop; `HY4_GK_MOE_TOUCHED_LOG=<file>`: per step the variant, the live slots and the 77 touched counts (the input of `tools/moe_sizes_fit.py`) |
+
+Checks: `hy4gk/gkt/moe_sparse_unit.py` runs the sparse layer on one logical core against the store bytes and the
+checkpoint (`unit:<layer>:<size>[:<live slots>[:<pool>]]`), times it against the dense experts (`ts:` / `dense:`),
+profiles it (`UNIT_PROF`), and runs in the NKI simulator on a CPU (`UNIT_SIM=1`).
+
+### 11.2 Launch-ahead: `HY4_GK_QUEUE_DEPTH=2`
+
+Depth 1 (default): a scheduler call builds, launches and reads one step. Depth 2: after reading a step's tokens and
+accepting, the call builds and launches the batch's NEXT step before it returns, so the device runs it while the
+scheduler processes the results and forms the next batch; the next call starts with the read. It works with the real
+acceptance (the accept is on the host before the next step is built). Steps and scheduler calls are decoupled by a
+per-request FIFO of committed tokens (a call hands a request up to 7): a request's first call reads two launches (the
+one in flight, then one that contains it) and the other requests' extra tokens are handed in the following calls.
+Before a new request's KV push may land in a slot, the launch in flight (which may still hold rows of the request
+that left the slot) is waited for (`p3.before_transfer`). Lean decode path only (`ADMIT=push`, unfiltered sampling);
+a filtered row falls back to the release path.
+A queue in DSv4.1's sense (launch BEFORE the previous step is read) is not possible with the real acceptance - the
+next step's positions and bonus row depend on the accept - and is not built for the synthetic acceptance either.
+
+Final gates of `HY4_GK_MOE_SPARSE=1 HY4_GK_QUEUE_DEPTH=2` (12-20, SDK 2.34, fresh pair; release = the same day's
+code with both switches off):
+
+| | release | sparse + depth 2 |
+|---|---|---|
+| GSM8K / MMLU-Pro / AIME greedy | 96.36 / 84.80 / 76.67 % | 96.13 / 84.50 / 80.00 % (paired McNemar p 0.65 / 0.77 / 1.00) |
+| AIME x8, T 0.9 (240) | 72.50 % | 72.08 % (difference -0.4, 95 % CI [-4.2, +3.3]) |
+| AgentX c16, 1 h, accept length 3.76: interactivity p50 / p90 | 42.76 / 40.91 tok/s/user | 45.94 / 43.18 (+7.4 % / +5.5 %) |
+| TPOT p50 / p90 | 23.38 / 24.45 ms | 21.77 / 23.16 ms |
+| output tok/s per chip | 12.64 | 13.19 |
+| TTFT p50 / mean / p90 | 1.72 / 2.98 / 6.96 s | 1.76 / 2.96 / 6.76 s |
+| errors | 0 / 1658 | 0 / 1736 |
+
+Experts dropped: 0 in 3.47 M layer-calls (AgentX) and 2.92 M (evals). The step period follows the load: p50 by live
+request slots 1 / 4 / 8 / 12 / 16, GSM8K loads: release 85.1 / 85.3 / 85.4 / 87.6 / 86.2 ms, sparse 74.2 / 75.2 / 79.2 /
+83.1 / 84.1, sparse + depth 2 72.4 / 73.4 / 77.2 / 80.1 / 82.0. The 30-minute AgentX steps (release / sparse / sparse +
+depth 2): step period p50 86.4 / 81.2 / 78.9 ms, interactivity p50 42.7 / 44.8 / 45.9.
+
+What it costs and where it does not help:
+- three program variants: ~11 min of NKI tracing at every start (dense: ~4 min) and 2.3 GB of HBM free a rank
+  instead of 3.05; the optional `agx4` set adds a one-live-slot variant (68.3 ms at one live slot instead of 74.2) for
+  another 0.45 GB and 3.5 min;
+- the size tables are fitted on AgentX traffic. Text that touches more experts enters the overflow region more often
+  (12 % of the layer-calls on AgentX, 45 % during the AIME x8 run at 16 concurrent): results stay exact, the step gets
+  slower. `tools/moe_sizes_fit.py` fits a table set on a `HY4_GK_MOE_TOUCHED_LOG` of the traffic to serve;
+- Hy4 routes densely (56 routes a request over 256 experts): at 9-16 live slots a layer touches 150-185 experts on
+  average, so the gain shrinks with load (-11 ms a step at 1 live slot, -2 ms at 16).
+
+Result files: `docs/results/agentx/trn2_1p1d_gk_dfly_goldenal376_decode_v2/`.
+
+### 11.3 Other tools
+
+`HY4_GK_STEP_LOG=<file>` + `hy4gk/gkt/step_log.py`: the step period by live request slots.
+`HY4_GK_STREAMS_DUMP=<dir>` (debug, changes the program) + `hy4gk/gkt/streams_cmp.py`: per-layer cosine of a
+request's first step between two records named explicitly (never `first0_slot0.npy`: the server's warm-up request,
+which has no transferred KV).

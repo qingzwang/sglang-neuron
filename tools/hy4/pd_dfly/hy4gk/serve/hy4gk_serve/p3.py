@@ -48,6 +48,15 @@ def bind(pool, resident: dict, layers: int) -> GKStoreView:
 
 # ---- the decode side of the push (HY4_GK_ADMIT=push) ---------------------------------------------------------------
 _STATE = {"installed": False}
+# callables run on this rank right before a new request's destination ids are handed out, i.e. before the prefill can
+# start writing its rows into the slot (HY4_GK_QUEUE_DEPTH=2 registers one: a launch still in flight may hold rows of
+# the request that just left that slot, and must have finished writing before the push lands there). Empty by default.
+_BEFORE_TRANSFER = []
+
+
+def before_transfer(fn) -> None:
+    _BEFORE_TRANSFER.append(fn)
+
 CP_PREFILL, TP_PREFILL = 16, 4  # the Hy4 TP4 x CP16 prefill: rank 4 c + t
 
 
@@ -136,6 +145,8 @@ def install(blocks_per_slot: int, kv_scale: float) -> None:
     def _transfer_page_indices(self, decode_req, kv_indices, page_size, *args, **kwargs):
         from sglang.srt.disaggregation.utils import pre_alloc_fill_len
 
+        for fn in _BEFORE_TRANSFER:
+            fn()
         req = decode_req.req
         tokens = len(kv_indices)
         if tokens != pre_alloc_fill_len(req):
