@@ -99,6 +99,10 @@ _MOE_SPARSE = gk.MOE_SPARSE
 # HY4_GK_STEP_LOG=<file> (default off): rank 0 appends "<step> <unix time> <live request slots> <program variant>" at
 # every launch with a request - the step period by load (gkt/step_log.py).
 _STEP_LOG = os.environ.get("HY4_GK_STEP_LOG", "")
+# HY4_DFLY_LIVE_DRAFTS=<k> (default 6 = all): only the first k drafts of a request can be accepted. With the sparse MoE
+# rows k + 1 .. 6 of a slot are not live (their experts are not touched) and the size variant is picked for
+# ceil(live slots * (k + 1) / 7) slots (the same number of live rows). The kernel's shape is unchanged.
+_LIVE_DRAFTS = int(os.environ.get("HY4_DFLY_LIVE_DRAFTS", "6"))
 # Debug only, default off. HY4_GK_STREAMS_DUMP=<dir>: the kernel also returns every layer's exit streams (this changes
 # the program: emit_streams_trace), and the first rank of a slot writes row 0's [78, 4, 6144] streams of the first
 # step of each of the slot's first HY4_GK_STREAMS_DUMP_N (3) requests to <dir>/first<k>_slot<s>.npy. A request's first
@@ -532,14 +536,14 @@ class DFlyGKStep:
             n = 0
             if drafting:
                 if syn is None:
-                    while n < Q - 1 and int(d[n]) == int(t[n]):
+                    while n < min(Q - 1, _LIVE_DRAFTS) and int(d[n]) == int(t[n]):
                         n += 1
                 else:
                     # synthetic acceptance (AgentX golden-AL rule): keep n drafts whatever their tokens, from the same
                     # draw on every rank (the step count and the slot seed it); the committed tokens are the real drafts
                     # d[0..n-1] then the target's own token after them, t[n] - the rows the kernel verified with those
                     # drafts as inputs, so the KV of rows 0..n is the KV of the committed tokens
-                    n = _synthetic_accept(syn, Q - 1, rt._dfly_syn_calls, slot)
+                    n = _synthetic_accept(syn, min(Q - 1, _LIVE_DRAFTS), rt._dfly_syn_calls, slot)
                     t[:n] = d[:n]
             accepted[i] = n
             state[slot] = (P, n)
@@ -776,9 +780,9 @@ class Hy4GKDFlyRuntime(Hy4GKDecodeRuntime):
 
             lv = np.zeros((rows_all, 1), np.float32)
             for s, _, _ in plan:
-                lv[gk.SPEC * s:gk.SPEC * s + Q, 0] = 1.0
+                lv[gk.SPEC * s:gk.SPEC * s + min(Q, _LIVE_DRAFTS + 1), 0] = 1.0
             dstep["moe_live"] = lv
-            self._moe_variant = moe_sizes.pick(self._moe_variants, len(plan))
+            self._moe_variant = moe_sizes.pick(self._moe_variants, -(-len(plan) * min(Q, _LIVE_DRAFTS + 1) // Q))
         hosts = [gk.to_torch(per[k]) for k in gk.PER_STEP] + \
                 [v if isinstance(v, torch.Tensor) else gk.to_torch(v) for v in (dstep[k] for k in DFLY_STEP)] + \
                 [torch.from_numpy(gk_rows)]

@@ -328,6 +328,25 @@ a filtered row falls back to the release path.
 A queue in DSv4.1's sense (launch BEFORE the previous step is read) is not possible with the real acceptance - the
 next step's positions and bonus row depend on the accept - and is not built for the synthetic acceptance either.
 
+### 11.3 Fewer live drafts: `HY4_DFLY_LIVE_DRAFTS=<k>`
+
+Default 6 (all of a request's drafts). With `k` < 6 only the first `k` drafts of a request can be accepted (accept
+length at most `k + 1`); with the sparse MoE the rows behind them are not live, so their experts are not touched, and
+the size variant is picked for the same number of live rows (`ceil(live slots * (k + 1) / 7)` slots). The kernel's
+shape (8 rows a slot, 6 draft heads) does not change, so only the routed experts get cheaper. At the benchmark's fixed
+accept length 3.76 a step accepts 2 or 3 drafts, so `k = 4` commits the same tokens; with the real acceptance it cuts
+the steps that would accept 5 or 6 drafts (not measured).
+
+AgentX c16, 30 min, accept length 3.76, sparse + depth 2 (12-20, 0 errors in both):
+
+| | 6 live drafts | `HY4_DFLY_LIVE_DRAFTS=4` |
+|---|---|---|
+| interactivity p50 / p90 | 45.85 / 43.12 tok/s/user | 46.65 / 43.91 |
+| TPOT p50 / p90 | 21.81 / 23.19 ms | 21.44 / 22.77 ms |
+| step period mean / p50 | 78.32 / 78.86 ms | 76.98 / 76.91 ms |
+| experts touched a layer, mean | 140.3 | 120.2 |
+| layer-calls that enter the overflow region | 10.2 % | 4.7 % |
+
 Final gates of `HY4_GK_MOE_SPARSE=1 HY4_GK_QUEUE_DEPTH=2` (12-20, SDK 2.34, fresh pair; release = the same day's
 code with both switches off):
 
