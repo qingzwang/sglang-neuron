@@ -154,6 +154,36 @@ def route_fn():
     return run
 
 
+def attn_fp8_fns():
+    """DSV41_AGG: {"linear8", "o_path8"}: wq_b and wo_a / wo_b from the decode GK's FP8 copies (kernels/linear.py
+    linear_fp8_kernel, kernels/o_path.py o_path_fp8_kernel); layer.q_proj / o_proj use them for a layer whose weights
+    carry wq_b_q / wo_a_q."""
+    from dsv41pf import ops
+    from dsv41pf.kernels.attn_front import attn_front_fp8_kernel
+    from dsv41pf.kernels.linear import linear_fp8_kernel, shared_mlp_fp8_kernel
+    from dsv41pf.kernels.o_path import o_path_fp8_kernel
+
+    kl = _wrap("linear8", linear_fp8_kernel)
+    ko = _wrap("o_path8", o_path_fp8_kernel)
+    km = _wrap("shared_mlp8", shared_mlp_fp8_kernel)
+    kf = _wrap("attn_front8", attn_front_fp8_kernel)
+
+    def front8(x, wq, wqs, wk, wks, q_norm, kv_norm, cos, sin):
+        return kf[LNC](x.contiguous(), wq, wqs, wk, wks, q_norm.float().reshape(1, -1), kv_norm.float().reshape(1, -1),
+                       cos.float().contiguous(), sin.float().contiguous(), float(ops.EPS))
+
+    def mlp8(x, w1q, s1, w3q, s3, w2q, s2, limit):
+        return km[LNC](x.contiguous(), w1q, s1, w3q, s3, w2q, s2, float(limit))
+
+    def lin8(x, wq, ws, quant=True):
+        shp = x.shape
+        return kl[LNC](x.reshape(-1, shp[-1]).contiguous(), wq, ws, bool(quant)).view(*shp[:-1], 2 * wq.shape[-1])
+
+    def op8(o, wa, was, wb, wbs):
+        return ko[LNC](o.contiguous(), wa, was, wb, wbs)
+
+    return {"linear8": lin8, "o_path8": op8, "shared_mlp8": mlp8, "front8": front8}
+
 def linear_fns():
     from dsv41pf.kernels.linear import linear_kernel, shared_mlp_kernel
 

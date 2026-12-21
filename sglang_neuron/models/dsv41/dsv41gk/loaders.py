@@ -98,8 +98,9 @@ def load_static(rank: int, ctx: int, layers: int):
         t["idxk_r2"] = torch.zeros(3, nc2, 128, dtype=torch.bfloat16)
         t["idxk_r1"] = torch.zeros(nc1, 128, dtype=torch.bfloat16)
     if os.environ.get("DSV41_XFER_FP8", "1") == "1":  # FP8-KV Stage A staging buffer (kvstage.stage_layout)
-        from dsv41gk.kvstage import stage_layout
-        t["kv_stage"] = torch.zeros(stage_layout(ctx)["_total"][0], dtype=torch.uint8)
+        from dsv41gk.kvstage import agg_window, stage_layout
+        aw = agg_window(ctx)  # DSV41_AGG cut A: the prefill's gathered-context buffers, a window of the decode's records
+        t["kv_stage"] = torch.zeros(stage_layout(ctx)["_total"][0] if aw is None else aw[1], dtype=torch.uint8)
     t["io_tokens"] = torch.zeros(128, 1, dtype=torch.int32).view(torch.uint32)
     t["io_state"] = torch.zeros(3, 8, 1024, dtype=torch.float32)
     t["io_main_hidden"] = torch.zeros(3, 2, 5120, dtype=torch.bfloat16)

@@ -51,7 +51,7 @@ def record_done(room) -> None:
 
 
 class PrefillHostCP:
-    def __init__(self, rank: int):
+    def __init__(self, rank: int, shared=None):
         global _HOST, ENGINE
         from dsv41cp.engine import PrefillEngineCP
         from dsv41pf.dist import Dist
@@ -61,7 +61,10 @@ class PrefillHostCP:
         self.rank = rank
         self.D = Dist(external=True)
         t0 = time.time()
-        self.eng = ENGINE = PrefillEngineCP(dist=self.D, n_layers=40, log=self.D.log)
+        # shared: the aggregated server's GK tensors (dsv41serve.agg.shared_of; None = the PD prefill's own weights)
+        self.eng = ENGINE = PrefillEngineCP(dist=self.D, n_layers=40, log=self.D.log, **({"shared": shared} if shared
+                                                                                      else {}))
+        self.on_final = None  # DSV41_AGG: the model host's local hand-off, called as on_final(call state, first token)
         self.group = _tp_group()
         self.inflight = set()
         self._takes_ids_full = None
@@ -498,7 +501,9 @@ class PrefillHostCP:
             finish_failed(req, "the prefill failed")
             return 0
         fake = str(getattr(req, "bootstrap_host", "")) == "2.2.2.2"  # SGLang's warm-up: nothing pushes it
-        if fake:
+        if self.on_final is not None:  # DSV41_AGG: hand-off + GK admission by dsv41serve.agg (no transfer layer)
+            self.on_final(c, tok)
+        elif fake:
             self.eng.release(rid)
         else:
             with _LOCK:

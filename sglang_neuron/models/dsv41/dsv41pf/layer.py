@@ -73,6 +73,27 @@ def moe_cap(R, world=64):
 
 
 # ---- collectives ---------------------------------------------------------------------------------------------------
+
+def q_proj(kern, comm, W, qrQ):
+    """q = act_quant(qr) @ wq_b of the CP rows ([Q, 1280] -> [Q, 8192] bf16); from the decode GK's FP8 copy when the
+    layer's weights carry wq_b_q (DSV41_AGG, kern.extras["linear8"])."""
+    if "wq_b_q" in W:
+        return kern.extras["linear8"](qrQ, W["wq_b_q"], W["wq_b_s"], True)
+    lin = kern.extras.get("linear") if not comm.single else None
+    return lin(qrQ, W["wq_b"], True) if lin is not None else ops.linear_q(qrQ, W["wq_b"])
+
+
+def o_proj(kern, comm, W, oQ):
+    """The o path: wo_a groups + act_quant + wo_b ([Q, 2, 4096] -> [Q, 5120] TP partial); from the decode GK's FP8
+    copies when the layer's weights carry wo_a_q (DSV41_AGG, kern.extras["o_path8"])."""
+    if "wo_a_q" in W:
+        return kern.extras["o_path8"](oQ.reshape(oQ.shape[0], -1), W["wo_a_q"], W["wo_a_s"], W["wo_b_q"], W["wo_b_s"])
+    op = kern.extras.get("o_path") if not comm.single else None
+    if op is not None:  # NKI: wo_a groups + act_quant + wo_b (kernels/o_path.py)
+        return op(oQ.reshape(oQ.shape[0], -1), W["wo_a"], W["wo_b"])
+    og = rb(torch.einsum("qgd,gdr->qgr", oQ, W["wo_a"])).flatten(1)  # [Q, 2048] bf16
+    return ops.linear_q(og, W["wo_b"])  # [Q, 5120] partial over TP
+
 class Comm:
     """Functional collectives over the step's three groups (None: one rank -> identity, world 1 runs)."""
 
@@ -340,7 +361,13 @@ def engram(W, h, emb):
             _EGK.append(_wrap("a1_engram_gate", engram_gate_kernel)[LNC])
             _EGK.append(linear_fns()[0])  # kernels/linear.linear_kernel: act_quant + GEMM, row-tiled (row-count free)
         R = h.shape[0]
-        kv = _EGK[1](emb, W["eg_wkv"], True)  # [R, 25600] bf16 = linear_q(emb, eg_wkv)
+        if "eg_wkv_q" in W:  # DSV41_AGG: eg_wkv as FP8 codes (k-major) + column scales (kernels/linear.linear_fp8_kernel)
+            if len(_EGK) < 3:
+                from dsv41pf.kernels import attn_fp8_fns
+                _EGK.append(attn_fp8_fns()["linear8"])
+            kv = _EGK[2](emb, W["eg_wkv_q"], W["eg_wkv_s"], True)
+        else:
+            kv = _EGK[1](emb, W["eg_wkv"], True)  # [R, 25600] bf16 = linear_q(emb, eg_wkv)
         return _EGK[0](h.reshape(R, -1).contiguous(), kv.contiguous(), W["eg_qk"].float().contiguous(),
                        float(ops.EPS)).view(h.shape)
     if FIX_ROWS and h.shape[0] < FIX_ROWS:  # (CPU) on the 16384 program's row count (see FIX_ROWS)
@@ -349,6 +376,8 @@ def engram(W, h, emb):
 
 
 def _engram(W, h, emb):
+    if "eg_wkv_q" in W:
+        raise ValueError("DSV41_AGG eg8 (FP8 eg_wkv) needs the A1 device Engram path (DSV41PF_FIX_ROWS)")
     kv = ops.linear_q(emb, W["eg_wkv"])  # [R, 25600] bf16 (rounded in linear_q)
     key = kv[:, :4 * ops.DIM].float().unflatten(-1, (4, ops.DIM))
     value = kv[:, 4 * ops.DIM:]
@@ -373,7 +402,10 @@ def attn_block(W, L, cfg, h, pre, st, comm, kern, ctx, t, *, tail=False, prior=N
     x, pre_ffn, post, comb = ops.hc_front(h, pre, W["hc_attn_fn"], W["hc_attn_scale"], W["hc_attn_base"],
                                           W["attn_norm"]); ctx["x_local"] = x  # noqa: E702 x [R, D] bf16
     af = kern.extras.get("attn_front") if not comm.single else None
-    if af is not None:  # NKI: both GEMMs + norms + kv rope + act_quant (kernels/attn_front.py)
+    if "wq_a_q" in W:  # DSV41_AGG: wq_a / wkv as FP8 codes + column scales (kernels/attn_front.attn_front_fp8_kernel)
+        qr, kv = kern.extras["front8"](x, W["wq_a_q"], W["wq_a_s"], W["wkv_q"], W["wkv_s"], W["q_norm"], W["kv_norm"],
+                                       cos, sin)
+    elif af is not None:  # NKI: both GEMMs + norms + kv rope + act_quant (kernels/attn_front.py)
         qr, kv = af(x, W["wq_a"], W["wkv"], W["q_norm"], W["kv_norm"], cos, sin)
     else:
         qr = ops.rmsnorm(ops.linear_q(x, W["wq_a"]), W["q_norm"])  # [R, 1280]
@@ -385,8 +417,7 @@ def attn_block(W, L, cfg, h, pre, st, comm, kern, ctx, t, *, tail=False, prior=N
     win_buf = torch.cat([prior, kv_all], 0)
     # q: this rank's 16 heads of the CP rows -> all heads of the residual rows
     qrQ = comm.tp_gather(qr, 0)  # [Q, 1280]
-    lin = kern.extras.get("linear") if not comm.single else None
-    qh = (lin(qrQ, W["wq_b"], True) if lin is not None else ops.linear_q(qrQ, W["wq_b"])).unflatten(-1, (-1, 512))
+    qh = q_proj(kern, comm, W, qrQ).unflatten(-1, (-1, 512))
     epi = kern.attention is not None and kern.extras.get("attn_epi", False) and "attn" not in ABLATE
     if not epi:  # else the attention kernel's prologue rotates q (per query; identical after the reshard)
         qh = ops.rope(qh, cosQ, sinQ)
@@ -433,12 +464,7 @@ def attn_block(W, L, cfg, h, pre, st, comm, kern, ctx, t, *, tail=False, prior=N
         o = act_quant_fq(o)
     oQ = _heads_of_rows(o, comm, t)  # [Q, 16, 512]
     oQ = ops.barrier(oQ.reshape(oQ.shape[0], 2 if not comm.single else 8, 4096))
-    op = kern.extras.get("o_path") if not comm.single else None
-    if op is not None:  # NKI: wo_a groups + act_quant + wo_b (kernels/o_path.py)
-        y = op(oQ.reshape(oQ.shape[0], -1), W["wo_a"], W["wo_b"])
-    else:
-        og = rb(torch.einsum("qgd,gdr->qgr", oQ, W["wo_a"])).flatten(1)  # [Q, 2048] bf16
-        y = ops.linear_q(og, W["wo_b"])  # [Q, 5120] partial over TP
+    y = o_proj(kern, comm, W, oQ)
     y = rb(comm.tp_scatter(y.float())) if not comm.single else y
     return ops.hc_post(y, h, post, comb), pre_ffn, win_buf
 
@@ -606,7 +632,10 @@ def ffn_block(W, L, cfg, h, pre, st, comm, kern, t, dbg=None):
     c0 = st["cp_row0"]  # [1] i64: first world row of this CP index
     xQ = xa.narrow(0, 0, Q) if comm.single else xa.index_select(0, c0 + torch.arange(Q, device=x.device))
     shm = kern.extras.get("shared_mlp") if not comm.single else None
-    if shm is not None:  # NKI: w1 / w3 + swiglu + act_quant + w2 (kernels/linear.py)
+    if "sh_w1_q" in W:  # DSV41_AGG cut B: the shared expert as FP8 codes + column scales (kernels/linear.py)
+        ys = kern.extras["shared_mlp8"](xQ, W["sh_w1_q"], W["sh_w1_s"], W["sh_w3_q"], W["sh_w3_s"], W["sh_w2_q"],
+                                        W["sh_w2_s"], cfg["swiglu_limit"]).float()
+    elif shm is not None:  # NKI: w1 / w3 + swiglu + act_quant + w2 (kernels/linear.py)
         ys = shm(xQ, W["sh_w1"], W["sh_w3"], W["sh_w2"], cfg["swiglu_limit"]).float()
     else:
         g = rb(xQ @ W["sh_w1"])

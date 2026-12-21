@@ -91,6 +91,36 @@ def _enc2_on() -> bool:
     return os.environ.get("DSV41CP_ENC2", "1") == "1"
 
 
+def _cbuf_views(kv_stage, lay: dict, g1: int, g2: int) -> dict:
+    """DSV41_AGG: the FP8 readers' gathered-context buffers as views of the GK's kv_stage (uint8; dsv41gk.kvstage
+    layout of its context): comp1 = cmp1, comp2 = cmp2_0, tiles1 = idx1, tiles2 = idx2_0, keys1 / keys2 in cmp2_1 /
+    cmp2_2. Never live together: the buffers live inside one prefill call, kv_stage from a hand-off to its admission
+    (dsv41serve.agg runs both in one forward, in order)."""
+    bf, f8 = torch.bfloat16, torch.float8_e4m3fn
+    if lay == "packed":  # cut A (dsv41gk.kvstage.agg_window): the six buffers packed, kv_stage sized to them
+        from dsv41gk.kvstage import agg_cbuf_regions
+
+        regs = {n: (o, nb) for n, o, nb in agg_cbuf_regions(g1)}
+        if regs["keys2"][0] + regs["keys2"][1] > kv_stage.numel():
+            raise ValueError(f"DSV41_AGG: the prefill's packed context buffers need {sum(regs['keys2'])} B, kv_stage "
+                             f"holds {kv_stage.numel()} (DSV41CP_MAXP must not exceed DSV41_CTX)")
+        shp = {"comp1": (bf, (g1, 288)), "comp2": (bf, (g2, 288)), "tiles1": (bf, (g1 // L.BLOCK, 66 * L.BLOCK)),
+               "tiles2": (bf, (g2 // L.GROUPS, 66 * L.GROUPS)), "keys1": (f8, (g1, L.IDX_W)),
+               "keys2": (f8, (g2, L.IDX_W))}
+        return {n: kv_stage[regs[n][0]:regs[n][0] + regs[n][1]].view(dt).view(*sh) for n, (dt, sh) in shp.items()}
+
+    def v(region, nbytes, dtype, shape):
+        off, ib, items = lay[region]
+        if nbytes > ib * items:
+            raise ValueError(f"DSV41_AGG: the prefill's {region} view needs {nbytes} B, kv_stage holds {ib * items} "
+                             "(DSV41CP_MAXP must not exceed DSV41_CTX)")
+        return kv_stage[off:off + nbytes].view(dtype).view(*shape)
+
+    return {"comp1": v("cmp1", g1 * 576, bf, (g1, 288)), "comp2": v("cmp2_0", g2 * 576, bf, (g2, 288)),
+            "tiles1": v("idx1", g1 // L.BLOCK * 66 * L.BLOCK * 2, bf, (g1 // L.BLOCK, 66 * L.BLOCK)),
+            "tiles2": v("idx2_0", g2 // L.GROUPS * 66 * L.GROUPS * 2, bf, (g2 // L.GROUPS, 66 * L.GROUPS)),
+            "keys1": v("cmp2_1", g1 * L.IDX_W, f8, (g1, L.IDX_W)), "keys2": v("cmp2_2", g2 * L.IDX_W, f8, (g2, L.IDX_W))}
+
 class PrefillEngineCP:
     def __init__(self, dist=None, n_layers: int = 40, device=None, stub: bool | None = None, log=print,
                  shared=None):
@@ -132,6 +162,9 @@ class PrefillEngineCP:
         kern = make_kern()
         if self.D is not None:
             kern.extras.update(A.make_cp_gathers(2))
+            if self.shared:  # DSV41_AGG: FP8 wq_b / wo_a / wo_b / shared expert kernels (used where the weights say so)
+                from dsv41pf.kernels import attn_fp8_fns
+                kern.extras.update(attn_fp8_fns())
             from dsv41cp import kv8 as _K8
             if _K8.REC_ON:  # Build 1: the kv-source kernel emits the CMP2 / IDX2 records itself
                 from dsv41cp.kernels.kv_src_rec import kv_src_rec_kernel
@@ -149,6 +182,10 @@ class PrefillEngineCP:
             if os.environ.get("DSV41CP_TAIL_RT", "1") == "1":  # runtime-bounded tail key scans
                 from dsv41cp.kernels.tail_index_cp import make_tail_index_rt
                 kern.extras.update(make_tail_index_rt())
+        if self.shared.get("layers") or self.shared.get("prep"):  # DSV41_AGG (dsv41serve.agg.shared_of)
+            from dsv41pf import engine as _PE
+            _PE.SHARED.update(self.shared.get("layers") or {})
+            _PE.PREP_HOOK = self.shared.get("prep")
         self.base = PrefillEngine("dev" if self.D is not None else "cpu1", n_layers=self.nL, dist=self.D, kern=kern,
                                   log=self.log, maxp=16384)
         self.cfg, self.kern = self.base.cfg, kern
@@ -166,17 +203,26 @@ class PrefillEngineCP:
 
             z = lambda r, w: torch.zeros(r, w, dtype=torch.bfloat16, device=self.dev)  # noqa: E731
             g2, g1 = self.ctx_pages * L.GRANULE // 2, self.ctx_pages * L.GRANULE
-            self.cbuf = {"comp2": z(g2, L.KV_W), "keys2": z(g2, L.IDX_W), "comp1": z(g1, L.KV_W), "keys1": z(g1, L.IDX_W)}
+            from dsv41cp import kv8 as _K8a
+            # DSV41_AGG (a shared= engine) with the FP8 readers: only the record buffers, no bf16 set first (the bf16
+            # set's freed blocks stayed reserved: ~1.2 GiB at 1M), as views of the GK's kv_stage if shared
+            agg8 = bool(self.shared) and _K8a.READ8
+            self.cbuf = {} if agg8 else {"comp2": z(g2, L.KV_W), "keys2": z(g2, L.IDX_W), "comp1": z(g1, L.KV_W),
+                                         "keys1": z(g1, L.IDX_W)}
             ctx_into, key_into = make_into(2)
             kern.extras["ctx_into"], kern.extras["key_into"] = ctx_into, key_into
             from dsv41cp import kv8 as _K8r
             if _K8r.READ8:  # FP8 readers: record context buffers, fp8 keys, the record attention, folded weights
                 from dsv41cp.kernels.idx_read8 import fold_w, make_idx_reader
                 from dsv41cp.kernels.sparse_attn_fp8 import attention_rec_fn
-                self.cbuf.update({"comp2": z(g2, 288), "comp1": z(g1, 288), "tiles2": z(g2 // L.GROUPS, 66 * L.GROUPS),
-                                  "keys2": torch.zeros(g2, L.IDX_W, dtype=torch.float8_e4m3fn, device=self.dev),
-                                  "tiles1": z(g1 // L.BLOCK, 66 * L.BLOCK),
-                                  "keys1": torch.zeros(g1, L.IDX_W, dtype=torch.float8_e4m3fn, device=self.dev)})
+                if agg8 and "kv_stage" in self.shared:
+                    self.cbuf.update(_cbuf_views(self.shared["kv_stage"], self.shared["kv_stage_layout"], g1, g2))
+                else:
+                    self.cbuf.update({"comp2": z(g2, 288), "comp1": z(g1, 288),
+                                      "tiles2": z(g2 // L.GROUPS, 66 * L.GROUPS),
+                                      "keys2": torch.zeros(g2, L.IDX_W, dtype=torch.float8_e4m3fn, device=self.dev),
+                                      "tiles1": z(g1 // L.BLOCK, 66 * L.BLOCK),
+                                      "keys1": torch.zeros(g1, L.IDX_W, dtype=torch.float8_e4m3fn, device=self.dev)})
                 from dsv41cp.kernels import tail_index_cp as _TIC
                 _TIC.FP8_KEYS[0] = True
                 kern.extras["idx_read8"] = make_idx_reader(2)

@@ -22,7 +22,8 @@ def _sb(shape, dtype=F32):
 
 @nki.jit
 def route_kernel(x, gate_w, gate_b, route_scale: float):
-    """x [R, K] bf16, gate_w [K, E] fp32, gate_b [1, E] fp32 -> w [R, 6] fp32, idx [R, 6] int32."""
+    """x [R, K] bf16, gate_w [K, E] fp32 (or bf16: a bf16 PE GEMM, fp32 accumulation; bf16-exact weights give the same
+    products), gate_b [1, E] fp32 -> w [R, 6] fp32, idx [R, 6] int32."""
     R, K = x.shape
     E = gate_w.shape[1]
     KT = K // _P
@@ -32,7 +33,8 @@ def route_kernel(x, gate_w, gate_b, route_scale: float):
     i_out = nl.ndarray((R, TOPK), dtype=I32, buffer=nl.shared_hbm, name="route_i_out")
     from dsv41pf.kernels.hc import _entry_sync
     _entry_sync(w_out, i_out)
-    gw = _sb((_P, KT, E))
+    wdt = gate_w.dtype  # fp32 (the prefill's own) or bf16 (DSV41_AGG: the decode GK's router, the same values)
+    gw = _sb((_P, KT, E), wdt)
     nisa.dma_copy(dst=gw, src=gate_w.ap(pattern=[[E, _P], [_P * E, KT], [1, E]], offset=0), name="rt_gw")
     gb = _sb((_P, E))
     nisa.dma_copy(dst=gb, src=gate_b.ap(pattern=[[0, _P], [1, E]], offset=0), name="rt_gb")
@@ -47,7 +49,7 @@ def route_kernel(x, gate_w, gate_b, route_scale: float):
         for kc in range(KT):
             tp = nl.ndarray((_P, _P), dtype=BF16, buffer=nl.psum)
             nisa.nc_transpose(dst=tp[0:_P, 0:nr], data=xt[0:nr, kc * _P:(kc + 1) * _P])
-            xT = _sb((_P, _P))
+            xT = _sb((_P, _P), BF16 if wdt == BF16 else F32)
             nisa.tensor_copy(dst=xT[0:_P, 0:nr], src=tp[0:_P, 0:nr])
             nisa.nc_matmul(dst=ps[0:nr, 0:E], stationary=xT[0:_P, 0:nr], moving=gw[0:_P, kc, 0:E])
         z = _sb((_P, E))

@@ -139,7 +139,11 @@ def init(eng):
     c = ED.gk_inputs(rank, tables=False)
     eg = {k: c[k].to(dev) for k in ("eng_limb0", "eng_limb1", "eng_cc", "eng_pc", "eng_oc", "eng_ic", "eng_sfirst",
                                     "eng_sheld")}
+    sh = (getattr(eng, "shared", None) or {}).get("engram") or {}  # DSV41_AGG: the GK's shards (same bytes)
     for li in range(2):
+        if f"eng_wt{li}" in sh and f"eng_st{li}" in sh:
+            eg[f"eng_wt{li}"], eg[f"eng_st{li}"] = sh[f"eng_wt{li}"], sh[f"eng_st{li}"]
+            continue
         w, s, a, rpr = ED.shard_memmaps(li, rank)
         for nm, src, wd in (("wt", w, 256), ("st", s, 8)):
             buf = np.zeros((rpr, wd), np.uint8)

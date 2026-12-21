@@ -72,17 +72,27 @@ def _steps(lo, hi, shifts):
     return out
 
 
-def _comp_rows(stage, soff: int, cache, row0: int, lo, hi, bufs):
+def _rel(bt, sh):
+    """bt - sh (SBUF int32 [1, 1]); bt itself without a shift (the release kernels trace no extra instruction)."""
+    if sh is None:
+        return bt
+    t = _i32()
+    nisa.tensor_tensor(dst=t, data1=bt, data2=sh, op=nl.subtract)
+    return t
+
+
+def _comp_rows(stage, soff: int, cache, row0: int, lo, hi, bufs, sh=None):
     """stage: kv_stage as bf16 [total / 64, 32] (records at element soff, 288 elements = 9 stage rows a record);
     cache bf16 [M, 512]: cache rows row0 + [lo, hi) from records [lo, hi) (lo, hi SBUF int32 [1, 1]). Steps of
-    128 x COMP_R rows (COMP_R consecutive rows a partition: one contiguous load / store), then 128, 16, 1 rows."""
+    128 x COMP_R rows (COMP_R consecutive rows a partition: one contiguous load / store), then 128, 16, 1 rows.
+    sh (SBUF int32 [1, 1], DSV41_AGG cut A): row x's record is record x - sh of the region (a staged window)."""
     rec, out, r1, o1 = bufs
     R = COMP_R
     plan = [(128 * R, 128, R)] if R > 1 else []
     plan += [(128, 128, 1), (16, 16, 1)]
     st = _steps(lo, hi, [x.bit_length() - 1 for x, _, _ in plan])
     for (rows, sz, rr), (nt, bt) in zip(plan, st[:-1]):
-        n, b, b9 = nisa.scalar_load(nt), nisa.scalar_load(bt), nisa.scalar_load(_times(bt, 9))
+        n, b, b9 = nisa.scalar_load(nt), nisa.scalar_load(bt), nisa.scalar_load(_times(_rel(bt, sh), 9))
 
         def body(i, sz=sz, rr=rr, rows=rows, b=b, b9=b9):
             nisa.dma_copy(dst=rec[0:sz, 0:288 * rr], src=stage.ap(pattern=[[288 * rr, sz], [1, 288 * rr]], offset=soff,
@@ -100,7 +110,7 @@ def _comp_rows(stage, soff: int, cache, row0: int, lo, hi, bufs):
         nl.fori_loop(0, n, body)
     # 1-row tail steps: the row's 32 scale blocks on 32 partitions (16 codes + 1 scale each)
     n1, b1 = st[-1]
-    n, b, b9 = nisa.scalar_load(n1), nisa.scalar_load(b1), nisa.scalar_load(_times(b1, 9))
+    n, b, b9 = nisa.scalar_load(n1), nisa.scalar_load(b1), nisa.scalar_load(_times(_rel(b1, sh), 9))
 
     def body1(i):
         nisa.dma_copy(dst=r1[0:32, 0:8], src=stage.ap(pattern=[[8, 32], [1, 8]], offset=soff, scalar_offset=b9 + i * 9,
@@ -116,11 +126,12 @@ def _comp_rows(stage, soff: int, cache, row0: int, lo, hi, bufs):
     nl.fori_loop(0, n, body1)
 
 
-def _idx_tiles(stage, soff: int, cache, tile0: int, t0, t1, kb: int, bufs, bufs_big=None):
+def _idx_tiles(stage, soff: int, cache, tile0: int, t0, t1, kb: int, bufs, bufs_big=None, sh=None):
     """stage: kv_stage as bf16 [total / 64, 32] (pair tiles at element soff, 66 kb elements = 2.0625 kb stage rows a
     tile); cache bf16 [T, kb, 128]: cache tiles tile0 + [t0, t1) (SBUF int32 [1, 1]). Steps of G = 128 / (kb / 2)
     tiles (partition = (tile, key pair): one load each of codes / scales, one store each of even / odd keys: the G
-    tiles' key rows are contiguous), then single tiles."""
+    tiles' key rows are contiguous), then single tiles. sh (SBUF int32 [1, 1], DSV41_AGG cut A): tile t is tile t - sh
+    of the region (a staged window)."""
     codes, sc, ev, od = bufs
     if bufs_big is None:
         bufs_big = _idx_big_bufs()
@@ -130,7 +141,7 @@ def _idx_tiles(stage, soff: int, cache, tile0: int, t0, t1, kb: int, bufs, bufs_
     st = _steps(t0, t1, [g.bit_length() - 1 for g in plan])
     if IDX_BIG:  # 128 tiles a step, ONE tile a partition: one load of codes, one of scales, one contiguous store
         (nt, bt), st, plan = st[0], st[1:], plan[1:]
-        n, base, bs = nisa.scalar_load(nt), nisa.scalar_load(bt), nisa.scalar_load(_times(bt, tr))
+        n, base, bs = nisa.scalar_load(nt), nisa.scalar_load(bt), nisa.scalar_load(_times(_rel(bt, sh), tr))
         cb, sb, ob = bufs_big
         C = 64 * kb  # code elements a tile (bf16 words)
 
@@ -151,7 +162,7 @@ def _idx_tiles(stage, soff: int, cache, tile0: int, t0, t1, kb: int, bufs, bufs_
 
         nl.fori_loop(0, n, body_big)
     for g, (nt, bt) in zip(plan + [1], st):
-        n, base, bs = nisa.scalar_load(nt), nisa.scalar_load(bt), nisa.scalar_load(_times(bt, tr))
+        n, base, bs = nisa.scalar_load(nt), nisa.scalar_load(bt), nisa.scalar_load(_times(_rel(bt, sh), tr))
         P = g * hp
 
         def body(i, g=g, P=P, base=base, bs=bs):
@@ -243,6 +254,39 @@ def kv_convert_all(kv_stage, comp_r1, comp_r2, idxk_r1, idxk_r2, lohi, cap: int)
     h2 = _half(t0, t1, prg)
     for j in range(3):
         _idx_tiles(st, so[f"idx2_{j}"], k2, j * (nc2 // 16), *h2, 16, ib, bb)
+    for t in (comp_r1, comp_r2, idxk_r1, idxk_r2):
+        nisa.core_barrier(data=t, cores=(0, 1))
+    return comp_r1, comp_r2, idxk_r1, idxk_r2
+
+
+def kv_convert_win(kv_stage, comp_r1, comp_r2, idxk_r1, idxk_r2, lohi, cap: int, win: int):
+    """DSV41_AGG cut A (kvstage.agg_window): kv_convert_all on a staged WINDOW: kv_stage holds stage_layout(win), the
+    records of positions [w0, w0 + win) at item (x - w0) / ... of each region. lohi int32 [1, 8] = [lo, hi, lo // 2,
+    hi // 2, w0, w0 // 2, w0 // 32, 0] (rows [lo, hi) inside the window; w0 a multiple of 16384)."""
+    L = stage_layout(win)
+    nc2 = cap // 2
+    st = _stage32(kv_stage)
+    so = {k: v[0] // 2 for k, v in L.items()}
+    c1 = comp_r1.reshape((cap + 1, 512))
+    c2 = comp_r2.reshape((3 * (nc2 + 1), 512))
+    k1 = idxk_r1.reshape((cap // 32, 32, 128))
+    k2 = idxk_r2.reshape((3 * nc2 // 16, 16, 128))
+    lh = _load_lohi(lohi, 8)
+    cb, ib = _comp_bufs(), _idx_bufs()
+    prg = nl.program_id(0)
+    s1, s2, st_ = lh[0:1, 4:5], lh[0:1, 5:6], lh[0:1, 6:7]
+    r1 = _half(lh[0:1, 0:1], lh[0:1, 1:2], prg)
+    r2 = _half(lh[0:1, 2:3], lh[0:1, 3:4], prg)
+    _comp_rows(st, so["cmp1"], c1, 0, *r1, cb, sh=s1)
+    for j in range(3):
+        _comp_rows(st, so[f"cmp2_{j}"], c2, j * (nc2 + 1), *r2, cb, sh=s2)
+    t0, t1 = _tiles(lh[0:1, 0:1], lh[0:1, 1:2], 32)
+    bb = _idx_big_bufs()
+    _idx_tiles(st, so["idx1"], k1, 0, *_half(t0, t1, prg), 32, ib, bb, sh=st_)
+    t0, t1 = _tiles(lh[0:1, 2:3], lh[0:1, 3:4], 16)
+    h2 = _half(t0, t1, prg)
+    for j in range(3):
+        _idx_tiles(st, so[f"idx2_{j}"], k2, j * (nc2 // 16), *h2, 16, ib, bb, sh=st_)
     for t in (comp_r1, comp_r2, idxk_r1, idxk_r2):
         nisa.core_barrier(data=t, cores=(0, 1))
     return comp_r1, comp_r2, idxk_r1, idxk_r2

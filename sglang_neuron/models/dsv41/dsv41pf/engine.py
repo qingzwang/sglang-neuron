@@ -46,6 +46,11 @@ def _rows(tab, pos):
     return tab[0][pos].contiguous(), tab[1][pos].contiguous()
 
 
+# {layer: {weight name: device tensor}}: weights the aggregated server's model host owns (dsv41serve.agg.shared_of,
+# set by dsv41cp.engine from its shared= argument); empty = every weight loaded here (the release path)
+SHARED = {}
+PREP_HOOK = None  # DSV41_AGG: callable(layer, weights) -> weights, applied before the device copy
+
 class PrefillEngine:
     def __init__(self, mode="cpu1", n_layers=40, dist=None, kern=None, log=print, maxp=MAXP, tail_buckets=None):
         self.mode, self.nL, self.D, self.log = mode, n_layers, dist, log
@@ -81,7 +86,13 @@ class PrefillEngine:
                 W = self._cached(f"L{L}", lambda L=L: layer_weights(self.ck, L, self.rank, self.cfg, tp=self.tp))
                 if self.ep == 16:
                     W = dict(W, **self._cached(f"L{L}_ep16moe", lambda L=L: self._ep16_moe(L)))
-            self.W.append(self._dev(W))
+            if PREP_HOOK is not None:  # DSV41_AGG: host-side conversion of this layer's own weights (agg.prep_hook)
+                W = PREP_HOOK(L, W)
+            sh = SHARED.get(L, {})  # DSV41_AGG: device tensors owned by the model host (the GK's), not loaded here
+            drop = set(sh) | set(sh.get("_drop", ()))  # "_drop": own weights replaced by differently named shared ones
+            Wd = self._dev({k: v for k, v in W.items() if k not in drop})
+            Wd.update({k: v for k, v in sh.items() if k != "_drop"})
+            self.W.append(Wd)
         # replicated hot experts (DSV41PF_MOE_HOT = k per layer, the most-routed ones of hot_experts.json)
         self.hot_k = int(os.environ.get("DSV41PF_MOE_HOT", "0")) if mode != "cpu1" else 0
         if self.hot_k:

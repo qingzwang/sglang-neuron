@@ -104,3 +104,78 @@ def attn_front_kernel(x, wq_a, wkv, q_norm, kv_norm, cos, sin, eps: float):
     nisa.core_barrier(qr_out, (0, 1))
     nisa.core_barrier(kv_out, (0, 1))
     return qr_out, kv_out
+
+
+@nki.jit
+def attn_front_fp8_kernel(x, wq_q, wq_s, wk_q, wk_s, q_norm, kv_norm, cos, sin, eps: float):
+    """attn_front_kernel on FP8 weights (DSV41_AGG, the prefill's replicated wq_a / wkv as e4m3 codes): wq_q [K, NQ] /
+    wk_q [K, NK] uint8 codes (row-major, as the bf16 weights), wq_s [1, NQ] / wk_s [1, NK] fp32 power-of-two column
+    scales. The PE runs fp8 moving x bf16 stationary; the fp32 accumulation times the column scale is exact, so the
+    outputs equal attn_front_kernel's on the dequantized weights."""
+    R, K = x.shape
+    NQ = wq_q.shape[1]
+    NK = wk_q.shape[1]
+    assert R % 2 == 0 and K % 1024 == 0 and NK == 512
+    KT = K // _P
+    sync_inputs(x, cos, sin)
+    qr_out = nl.ndarray((R, NQ), dtype=BF16, buffer=nl.shared_hbm, name="attn_front_qr_out")
+    kv_out = nl.ndarray((R, NK), dtype=BF16, buffer=nl.shared_hbm, name="attn_front_kv_out")
+    _entry_sync(qr_out, kv_out)
+    qw = _sb((_P, NQ))
+    nisa.dma_copy(dst=qw, src=q_norm.ap(pattern=[[0, _P], [1, NQ]], offset=0), name="af8_qw")
+    kw = _sb((_P, NK))
+    nisa.dma_copy(dst=kw, src=kv_norm.ap(pattern=[[0, _P], [1, NK]], offset=0), name="af8_kw")
+    qs = _sb((_P, NQ))
+    nisa.dma_copy(dst=qs, src=wq_s.ap(pattern=[[0, _P], [1, NQ]], offset=0), name="af8_qs")
+    ks = _sb((_P, NK))
+    nisa.dma_copy(dst=ks, src=wk_s.ap(pattern=[[0, _P], [1, NK]], offset=0), name="af8_ks")
+    chunks = [(0, n0, min(NW, NQ - n0)) for n0 in range(0, NQ, NW)] + [(1, 0, NK)]  # (which, col0, width)
+    half = R // 2
+    pid = nl.program_id(0)
+    for ti, r0l in enumerate(range(0, half, _P)):
+        r0 = pid * half + r0l
+        nr = min(_P, half - r0l)
+        xt = _sb((_P, K), BF16)
+        nisa.dma_copy(dst=xt[0:nr], src=x.ap(pattern=[[K, nr], [1, K]], offset=r0 * K), name=f"af8_x{ti}")
+        xq = _sb((_P, K), BF16)
+        for c0 in range(0, K, 1024):
+            piece = _sb((_P, 1024), BF16)
+            nisa.tensor_copy(dst=piece[0:nr], src=xt[0:nr, c0:c0 + 1024])
+            y = _quant_tile(piece, nr, 1024)
+            nisa.tensor_copy(dst=xq[0:nr, c0:c0 + 1024], src=y[0:nr])
+        xT = _sb((_P, KT, _P), BF16)
+        for kc in range(KT):
+            tp = nl.ndarray((_P, _P), dtype=BF16, buffer=nl.psum)
+            nisa.nc_transpose(dst=tp[0:_P, 0:nr], data=xq[0:nr, kc * _P:(kc + 1) * _P])
+            nisa.tensor_copy(dst=xT[0:_P, kc, 0:nr], src=tp[0:_P, 0:nr])
+        ps = [nl.ndarray((_P, NW), dtype=F32, buffer=nl.psum) for _ in chunks]
+        for kc in range(KT):
+            wq = _sb((_P, NQ), nl.uint8)
+            nisa.dma_copy(dst=wq, src=wq_q.ap(pattern=[[NQ, _P], [1, NQ]], offset=kc * _P * NQ), name=f"af8_wq{kc}")
+            wk = _sb((_P, NK), nl.uint8)
+            nisa.dma_copy(dst=wk, src=wk_q.ap(pattern=[[NK, _P], [1, NK]], offset=kc * _P * NK), name=f"af8_wk{kc}")
+            q8, k8 = wq.view(nl.float8_e4m3), wk.view(nl.float8_e4m3)
+            for j, (which, n0, nw) in enumerate(chunks):
+                src = q8 if which == 0 else k8
+                nisa.nc_matmul(dst=ps[j][0:nr, 0:nw], stationary=xT[0:_P, kc, 0:nr], moving=src[0:_P, n0:n0 + nw])
+        q_bf = _sb((_P, NQ), BF16)
+        kv_bf = _sb((_P, NK), BF16)
+        for j, (which, n0, nw) in enumerate(chunks):
+            dst = q_bf[0:nr, n0:n0 + nw] if which == 0 else kv_bf[0:nr, 0:NK]
+            sc = qs[0:nr, n0:n0 + nw] if which == 0 else ks[0:nr, 0:NK]
+            yf = _sb((_P, NW))
+            nisa.tensor_tensor(dst=yf[0:nr, 0:nw], data1=ps[j][0:nr, 0:nw], data2=sc, op=nl.multiply)
+            nisa.tensor_copy(dst=dst, src=yf[0:nr, 0:nw])  # bf16(fp32 accumulation x scale): exact scale
+        _rmsnorm_rows(q_bf, qw, nr, NQ, eps)
+        _rmsnorm_rows(kv_bf, kw, nr, NK, eps)
+        cs = _sb((_P, 32))
+        sn = _sb((_P, 32))
+        nisa.dma_copy(dst=cs[0:nr], src=cos.ap(pattern=[[32, nr], [1, 32]], offset=r0 * 32), name=f"af8_c{ti}")
+        nisa.dma_copy(dst=sn[0:nr], src=sin.ap(pattern=[[32, nr], [1, 32]], offset=r0 * 32), name=f"af8_s{ti}")
+        _rope_rows(kv_bf, cs[0:nr], sn[0:nr], nr, False)
+        kq = _quant_tile(kv_bf, nr, NK)
+        nisa.dma_copy(dst=qr_out.ap(pattern=[[NQ, nr], [1, NQ]], offset=r0 * NQ), src=q_bf[0:nr], name=f"af8_qo{ti}")
+        nisa.dma_copy(dst=kv_out.ap(pattern=[[NK, nr], [1, NK]], offset=r0 * NK), src=kq[0:nr], name=f"af8_ko{ti}")
+    nisa.core_barrier(qr_out, (0, 1))
+    nisa.core_barrier(kv_out, (0, 1))
+    return qr_out, kv_out

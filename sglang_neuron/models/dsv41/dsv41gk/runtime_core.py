@@ -547,9 +547,17 @@ class DSv41GKCore(QueueMixin):
         if _XFER_FP8:  # FP8-KV Stage A admit conversion (kv_stage records -> the bf16 comp / idx caches)
             if _IDXK_FP8:
                 raise ValueError("DSV41_XFER_FP8=1 (Stage A) converts into bf16 index-key caches: not with DSV41_KV_FP8=idx")
-            ck = wrap_nki(make_shim("dsv41gk.kv_convert:kv_convert_all",
-                                    ["kv_stage", "comp_r1", "comp_r2", "idxk_r1", "idxk_r2", "lohi"], dict(cap=self.cap),
-                                    {}), alias_outputs_in_place=True)[2]
+            from .kvstage import agg_window
+            self.stage_win = agg_window(self.cap)  # DSV41_AGG cut A: kv_stage holds one window of positions
+            self.stage_w0 = 0
+            if self.stage_win is None:
+                ck = wrap_nki(make_shim("dsv41gk.kv_convert:kv_convert_all",
+                                        ["kv_stage", "comp_r1", "comp_r2", "idxk_r1", "idxk_r2", "lohi"],
+                                        dict(cap=self.cap), {}), alias_outputs_in_place=True)[2]
+            else:
+                ck = wrap_nki(make_shim("dsv41gk.kv_convert:kv_convert_win",
+                                        ["kv_stage", "comp_r1", "comp_r2", "idxk_r1", "idxk_r2", "lohi"],
+                                        dict(cap=self.cap, win=self.stage_win[0]), {}), alias_outputs_in_place=True)[2]
             self._conv = torch.compile(lambda *x: ck(*x), backend="neuron", fullgraph=True, dynamic=False)
             if "kv_stage" in self.resident:  # trace + load now (2.9 s measured), not on the first admit
                 self._conv_warmup()
@@ -799,7 +807,8 @@ class DSv41GKCore(QueueMixin):
         """The conversion kernel's first call traces + loads it: an empty range (writes nothing)."""
         r = self.resident
         t0 = time.time()
-        z = self._upload("conv_lohi", np.zeros((1, 4), np.int32), turn=0)
+        z = self._upload("conv_lohi", np.zeros((1, 4 if getattr(self, "stage_win", None) is None else 8), np.int32),
+                         turn=0)
         self._conv(r["kv_stage"], r["comp_r1"], r["comp_r2"], r["idxk_r1"], r["idxk_r2"], z)
         torch.neuron.synchronize()
         self._conv_warm, self.conv_load_ms = True, round((time.time() - t0) * 1e3, 1)
@@ -812,11 +821,28 @@ class DSv41GKCore(QueueMixin):
         if not getattr(self, "_conv_warm", False):
             self._conv_warmup()
         t0 = time.time()
-        lohi = self._upload("conv_lohi", np.array([[a, P, a // 2, P // 2]], np.int32), turn=0)
+        if getattr(self, "stage_win", None) is not None:  # DSV41_AGG cut A: the last staged window [stage_w0, P)
+            w0 = self.stage_w0
+            if not (w0 % 16384 == 0 and w0 <= max(a, w0) <= P <= w0 + self.stage_win[0]):
+                raise ValueError(f"admit: rows [{a}, {P}) outside the staged window at {w0} ({self.stage_win[0]})")
+            a = max(a, w0)
+            lohi = self._upload("conv_lohi", np.array([[a, P, a // 2, P // 2, w0, w0 // 2, w0 // 32, 0]], np.int32),
+                                turn=0)
+        else:
+            lohi = self._upload("conv_lohi", np.array([[a, P, a // 2, P // 2]], np.int32), turn=0)
         self._conv(r["kv_stage"], r["comp_r1"], r["comp_r2"], r["idxk_r1"], r["idxk_r2"], lohi)
         if os.environ.get("DSV41_STAGE_SYNC", "1") == "1":  # stage_ms = the device conversion (else enqueue only)
             torch.neuron.synchronize()
         self.stage_ms = round((time.time() - t0) * 1e3, 1)
+
+    def convert_window(self, slot: int, lo: int, hi: int, w0: int) -> None:
+        """DSV41_AGG cut A: rows [lo, hi) of a staged window at w0 (kv_stage = stage_layout(win) of positions
+        [w0, w0 + win)) -> the slot's bf16 caches, on the slot's ranks (a hand-off longer than one window; its last
+        window converts in admit, stage_w0 set). Every rank makes the call; the others do nothing."""
+        if slot != self.slot_id or lo >= hi:
+            return
+        self.stage_w0 = w0
+        self._convert_stage(lo, hi)
 
     @staticmethod
     def _idx_rows(cache, n, r2):

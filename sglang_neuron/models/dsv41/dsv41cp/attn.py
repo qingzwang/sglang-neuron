@@ -70,7 +70,10 @@ def attn_block(W, Li, cfg, h, pre, st, comm, kern, ctx, t, stores, *, tag="", tl
     x, pre_ffn, post, comb = ops.hc_front(h, pre, W["hc_attn_fn"], W["hc_attn_scale"], W["hc_attn_base"],
                                           W["attn_norm"])
     af = kern.extras.get("attn_front") if not comm.single else None
-    if af is not None:
+    if "wq_a_q" in W:  # DSV41_AGG: wq_a / wkv as FP8 codes + column scales (kernels/attn_front.attn_front_fp8_kernel)
+        qr, kv = kern.extras["front8"](x, W["wq_a_q"], W["wq_a_s"], W["wkv_q"], W["wkv_s"], W["q_norm"], W["kv_norm"],
+                                       cos, sin)
+    elif af is not None:
         qr, kv = af(x, W["wq_a"], W["wkv"], W["q_norm"], W["kv_norm"], cos, sin)
     else:
         qr = ops.rmsnorm(ops.linear_q(x, W["wq_a"]), W["q_norm"])
@@ -85,8 +88,7 @@ def attn_block(W, Li, cfg, h, pre, st, comm, kern, ctx, t, stores, *, tag="", tl
         ctx[f"wb{Li}"] = win_buf
     # ---- q path (dsv41pf)
     qrQ = comm.tp_gather(qr, 0)
-    lin = kern.extras.get("linear") if not comm.single else None
-    qh = (lin(qrQ, W["wq_b"], True) if lin is not None else ops.linear_q(qrQ, W["wq_b"])).unflatten(-1, (-1, 512))
+    qh = LY.q_proj(kern, comm, W, qrQ).unflatten(-1, (-1, 512))
     epi = kern.attention is not None and kern.extras.get("attn_epi", False)
     if not epi:
         qh = ops.rope(qh, cosQ, sinQ)
@@ -131,12 +133,7 @@ def attn_block(W, Li, cfg, h, pre, st, comm, kern, ctx, t, stores, *, tag="", tl
         dd.append(o)
     oQ = LY._heads_of_rows(o, comm, t)
     oQ = ops.barrier(oQ.reshape(oQ.shape[0], 2 if not comm.single else 8, 4096))
-    op = kern.extras.get("o_path") if not comm.single else None
-    if op is not None:
-        y = op(oQ.reshape(oQ.shape[0], -1), W["wo_a"], W["wo_b"])
-    else:
-        og = LY.rb(torch.einsum("qgd,gdr->qgr", oQ, W["wo_a"])).flatten(1)
-        y = ops.linear_q(og, W["wo_b"])
+    y = LY.o_proj(kern, comm, W, oQ)
     if dd is not None:
         dd.append(y)
     y = LY.rb(comm.tp_scatter(y.float())) if not comm.single else y
