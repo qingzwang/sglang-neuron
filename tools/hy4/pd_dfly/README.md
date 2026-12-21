@@ -372,6 +372,8 @@ One request at a time the outputs are identical (40 of 40 GSM8K items); under co
 the same build do. Not run on a device: the dense build with these switches (it compiles), MMLU-Pro, AIME, the 1-hour
 AgentX.
 
+### 11.5 Results
+
 Final gates of `HY4_GK_MOE_SPARSE=1 HY4_GK_QUEUE_DEPTH=2` (12-20, SDK 2.34, fresh pair; release = the same day's
 code with both switches off):
 
@@ -402,7 +404,33 @@ What it costs and where it does not help:
 
 Result files: `docs/results/agentx/trn2_1p1d_gk_dfly_goldenal376_decode_v2/`.
 
-### 11.3 Other tools
+All switches of this section on (12-21, this branch's code installed on the decode node, one hour and one fresh pair a
+point, accept length 3.76, 256K-capped corpus, 0 errors and 0 experts dropped at every point):
+
+```bash
+DEC_ENV="AGENTX=1 ADMIT=push PAGE=512 CTX=262144 TOKENS=4194304 HY4_DFLY_SYNTHETIC_AL=3.76 \
+  HY4_GK_MOE_SPARSE=1 HY4_GK_MOE_SIZES=agx HY4_GK_QUEUE_DEPTH=2 HY4_DFLY_LIVE_DRAFTS=4 \
+  HY4_GK_GATE_GATHER=tile HY4_GK_PAIR_COPY=gpsimd" \
+  PF_ENV="HY4CP_IDX_LIVE_TILES=1 HY4CP_IDX_LIVE_ROWS=1" RUN=myrun driver/run_agentx_dfly.sh 4 8 16 24
+```
+
+| | c4 | c8 | c16 | c24 |
+|---|---|---|---|---|
+| interactivity p50 / p90, tok/s/user | 50.22 / 46.76 | 48.94 / 46.05 | 47.46 / 44.47 | 46.76 / 43.95 |
+| TPOT p50 / p90, ms | 19.91 / 21.38 | 20.43 / 21.72 | 21.07 / 22.49 | 21.39 / 22.75 |
+| output tok/s per chip (32 chips) | 4.26 | 7.38 | 13.51 | 18.83 |
+| TTFT p50 / mean / p90, s | 1.17 / 1.60 / 2.56 | 1.31 / 1.64 / 2.42 | 1.76 / 2.94 / 6.63 | 7.53 / 9.09 / 18.87 |
+| successful requests | 488 | 982 | 1779 | 2460 |
+| live request slots, mean | 2.66 | 4.71 | 8.89 | 12.73 |
+| decode step period, mean | 71.77 ms | 73.12 ms | 76.16 ms | 78.20 ms |
+
+Against the release at c16 (42.76 / 40.91 tok/s/user, TPOT p50 23.38 ms, 12.64 tok/s per chip): interactivity p50
++11.0 %, TPOT p50 -9.9 %, throughput +6.9 %. The first attempt of the c24 point ended 14 minutes into the point with a
+collectives hang on the prefill node (`HANG_ON_COLLECTIVES` in the kernel log of all 64 ranks; the prefill code is the
+release's); the table has the re-run on a fresh pair. Result files:
+`docs/results/agentx/trn2_1p1d_gk_dfly_goldenal376_decode_v2_final/`.
+
+### 11.6 Other tools
 
 `HY4_GK_STEP_LOG=<file>` + `hy4gk/gkt/step_log.py`: the step period by live request slots.
 `HY4_GK_STREAMS_DUMP=<dir>` (debug, changes the program) + `hy4gk/gkt/streams_cmp.py`: per-layer cosine of a
