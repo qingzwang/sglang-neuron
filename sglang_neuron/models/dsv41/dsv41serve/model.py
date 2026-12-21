@@ -37,6 +37,9 @@ CC_FLAGS = "--internal-backend-options=--skip-pass=address_rotation_sb"
 CORE = None  # this rank's DSv41GKCore once loaded (worker.resident_caches)
 DRY = os.environ.get("DSV41_DRY", "0") == "1"  # launch-path probe: no engine loads (requests fail)
 PF_ENGINE = os.environ.get("DSV41_PF_ENGINE", "cp")  # the PD prefill role's engine: pf (dsv41pf) | cp (dsv41cp)
+# DSV41_AGG=1 (launch without --disaggregation-mode): the aggregated one-node server, prefill + decode on the same 64
+# ranks (dsv41serve.agg); unset, the one-node role is the GK-only path and the PD roles are untouched
+AGG = os.environ.get("DSV41_AGG", "0") == "1"
 
 
 def _install_wq_tree_fix() -> None:
@@ -126,6 +129,14 @@ class DSV41GKForCausalLM(NeuronModel):
         self.runtime = None
         self.engine = None
         self.role = pd_role()
+        self.agg = AGG and self.role == "null"
+        self.pf = None  # DSV41_AGG: this rank's PrefillHostCP (on the GK core's shared tensors)
+        if self.agg:
+            from dsv41serve import agg as _agg
+            from dsv41serve import sched_aging
+
+            sched_aging.install()  # bounded waits under shortest-prefill-first, as the PD prefill
+            _agg.install_radix_hook()  # finished requests cache their prompt pages only
         if self.role == "prefill":
             from dsv41serve import sched_aging
 
@@ -182,6 +193,15 @@ class DSV41GKForCausalLM(NeuronModel):
             logger.info("%s: weights of 64 ranks resident in %.0fs (store %s, %d positions a slot, dspark %s, "
                         "synthetic AL %s)", self.name, time.time() - t0, self.store, self.ctx, self.dspark,
                         self.synthetic_al or "off")
+        if self.agg:  # the prefill engine on the core's experts / Engram shards / kv_stage: every rank at once (its
+            # process groups are built collectively; the PD prefill builds the same way)
+            from dsv41serve import agg as _agg
+
+            t0 = time.time()
+            self.pf = _agg.build_prefill(self.core, rank)
+            dist.barrier(group=group)
+            if rank == 0:
+                logger.info("%s: DSV41_AGG prefill engine built in %.0fs", self.name, time.time() - t0)
 
     # -- SGLang's pools -----------------------------------------------------------------------------------------------
     def configure_kv_cache(self, configurator, *, pre_model_load_memory):
@@ -207,16 +227,17 @@ class DSV41GKForCausalLM(NeuronModel):
         allocator = current_platform.get_paged_allocator_cls()(tokens, page_size=page, dtype=torch.bfloat16,
                                                                device=configurator.device, kvcache=pool,
                                                                need_sort=True)
-        if self.role == "prefill" and PF_ENGINE == "cp" and not DRY:
+        if ((self.role == "prefill" and PF_ENGINE == "cp") or self.agg) and not DRY:
             # the pool's pages are the engine's per-CP-index stores (page p of every store = SGLang page p)
-            pool.dsv41_stores = self.engine.build_stores(tokens, page)
+            pf = self.pf if self.agg else self.engine
+            pool.dsv41_stores = pf.build_stores(tokens, page)
             try:  # HiCache's host tier mirrors these stores (neuron_host_pool); builds before cp_split3 have none
                 from dsv41cp.hicache import bind_engine
             except ImportError:
                 bind_engine = None
             if bind_engine is not None:
-                bind_engine(self.engine.eng)
-            self.engine.warm()
+                bind_engine(pf.eng)
+            pf.warm()
         return KVCacheConfigResult(max_total_num_tokens=tokens, max_running_requests=running,
                                    full_max_total_num_tokens=None, swa_max_total_num_tokens=None,
                                    req_to_token_pool=req_pool, token_to_kv_pool=pool,
@@ -252,7 +273,12 @@ class DSV41GKForCausalLM(NeuronModel):
             # DSV41_QUEUE_DEPTH (dsv41gk/queue_core): step n+1 launched before step n is read; synthetic acceptance only
             logger.warning("%s: decode launches queued at depth %d%s", self.name, self.core.queue_depth,
                            "" if self.core.queue_depth > 1 else " (FALLBACK: %s)" % self.core.queue_fallback)
-        self.engine = Engine(self.core, rank, role=self.role)
+        if self.agg:
+            from dsv41serve.agg import AggEngine
+
+            self.engine = AggEngine(self.core, rank, self.pf)
+        else:
+            self.engine = Engine(self.core, rank, role=self.role)
         self.runtime = _RuntimeSlot(SLOTS)
         return self.runtime
 
