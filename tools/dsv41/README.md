@@ -951,19 +951,31 @@ Accuracy (fresh server `ev1`, real acceptance): **GSM8K 96.89**, **MMLU-Pro stan
 pooled 74.86** (runs 72.92 / 77.92 / 73.75); 1P1D decode v2: 97.12 / 85.40 / 74.03. Long-context retrieval over a
 two-window hand-off (828K tokens): see `tests/agg_longprobe.py`'s header.
 
-#### Re-test from a clean clone of this branch (to be filled: `verify/AGG_RETEST.md`)
+#### Re-test from a clean clone of this branch (`verify/AGG_RETEST.md`; `verify/results/sdk234_agg/retest_clean.txt`)
+
+2026-12-22, `a6609e6` cloned from a git bundle onto both nodes (`install_clean.sh` INSTALL_OK, the package hashes above,
+NKILIB_OK, HOST_CHECK PASS; the nodes' own stores, token map and weight cache, whose builders are the branch's), one
+aggregated server a node, cold compile caches (READY in 17.4 min), AgentX 1 h, 1M corpus, AL 3.51, a fresh server a point,
+every point VALID with 0 server faults (measured build in brackets):
 
 | | c4 | c8 | c16 | c24 |
 |---|---|---|---|---|
-| run name | `<TBD>` | `<TBD>` | `<TBD>` | `<TBD>` |
-| TTFT mean / p50 / p90 / p95 | `<TBD>` | `<TBD>` (measured 0.639 / 0.511 / 0.966 / 1.212) | `<TBD>` (measured 0.813 / 0.588 / 1.438 / 2.066) | `<TBD>` |
-| interactivity p50 / p90 | `<TBD>` | `<TBD>` (71.20 / 53.54) | `<TBD>` (61.59 / 44.41) | `<TBD>` |
-| output / total per accelerator | `<TBD>` | `<TBD>` (265.0 / 2,052) | `<TBD>` (471.5 / 3,891) | `<TBD>` |
-| decode period, prefill busy | `<TBD>` | `<TBD>` (37.9 ms, 11.2 %) | `<TBD>` (37.6 ms, 21.6 %) | `<TBD>` |
-| device memory READY / peak | `<TBD>` | `<TBD>` | `<TBD>` (22.42 / 22.47) | `<TBD>` |
+| run name | `rt4` | `rt8` | `rt16` | `rt24` |
+| TTFT mean / p50 / p90 / p95 | 0.662 / 0.551 / 0.975 / 1.245 s | 0.659 / 0.517 / 0.999 / 1.294 s (measured 0.639 / 0.511 / 0.966 / 1.212) | 0.823 / 0.594 / 1.474 / 2.010 s (measured 0.813 / 0.588 / 1.438 / 2.066) | 4.860 / 2.693 / 8.775 / 14.621 s |
+| interactivity p50 / p90 | 76.48 / 61.00 | **71.19 / 54.11** (71.20 / 53.54) | **61.48 / 44.51** (61.59 / 44.41) | 55.24 / 39.66 |
+| output / total per accelerator | 131.6 / 1,065 | 264.7 / 2,050 (265.0 / 2,052) | 470.2 / 3,881 (471.5 / 3,891) | 648.1 / 5,711 |
+| decode period, prefill busy | 38.5 ms, 4.8 % | 37.9 ms, 11.3 % (37.9 ms, 11.2 %) | 37.6 ms, 21.5 % (37.6 ms, 21.6 %) | 36.8 ms, 33.9 % |
+| device memory READY / peak | 22.43 / 22.47 | 22.42 / 22.47 | 22.42 / 22.47 (22.42 / 22.47) | 22.43 / 22.46 |
+| client errors | 0 / 384 | 0 / 956 | 0 / 1,733 | 2 / 2,449 (connection resets at request write, client side) |
 
-Accuracy of the clean install: GSM8K `<TBD>` (96.89), MMLU-Pro `<TBD>` (84.80), AIME x8 pooled `<TBD>` (74.86).
-c4 and c24 were not measured on the source build (no reference numbers; c24 queues requests beyond the 16 slots).
+Accuracy of the clean install: GSM8K **96.82** (96.89), MMLU-Pro **84.90** (84.80), AIME x8 pooled **72.78** (74.86; runs
+72.50 / 71.67 / 74.17, each inside the measured build's 72.92-77.92; -15 of 720 samples, within the noise of a pooled 720).
+Long probe at 828,027 tokens: first and last record right, as measured. One-node tests: `agg_handoff.py` 9 / 9 cases
+verified at 1M, `agg_fp8_kernels.py` as expected (o_path8 104 one-ulp outputs), `agg_conv_win.py` byte-equal.
+c4 and c24 were not measured on the source build (no reference numbers; c24 queues requests beyond the 16 slots, hence its
+TTFT). The re-test found two script faults, fixed in the commit after `a6609e6`: `pd/fresh_agg.sh` failed a start that was
+still in `serve_agg.sh`'s set-up, and `tests/agg_handoff.py` allocated the 1M `kv_stage` with a device-side zeros that
+neuronx-cc does not compile.
 
 ### The device programs are the measured build's
 

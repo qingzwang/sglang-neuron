@@ -27,8 +27,9 @@ fi
 echo "[$(date +%T)] starting agg_$T"
 TMO=300 $HERE/pd_remote.sh $AGG_NODE "bash $N/start_node.sh agg agg_$T HICACHE_RATIO=${HICACHE_RATIO:-8} DSV41_SYNTHETIC_AL=$AL DSV41_SYNTHETIC_SEED=${SEED:-0} ${AGG_ENV:-}" | grep -E 'started|BUSY' | grep -q started || { echo "FRESH_AGG_FAILED start"; exit 1; }
 h() { curl -s -m 5 -o /dev/null -w "%{http_code}" $1/health; }
-dead() {  # a Traceback in the log, or no SGLang server process left on the node
-  local r; r=$(TMO=60 $HERE/pd_remote.sh $AGG_NODE "echo TB=\$(grep -a -c 'Traceback (most recent call last)' $LOG) UP=\$(pgrep -fc '[s]glang.launch_server')" 2>/dev/null | grep -a -o 'TB=[0-9]* UP=[0-9]*')
+dead() {  # a Traceback in the log, or no server process left on the node: serve_agg.sh (its set-up, before it execs
+  # the SGLang server: the first check comes while it still runs) or sglang.launch_server
+  local r; r=$(TMO=60 $HERE/pd_remote.sh $AGG_NODE "echo TB=\$(grep -a -c 'Traceback (most recent call last)' $LOG) UP=\$(pgrep -fc '[s]erve_agg.sh|[s]glang.launch_server')" 2>/dev/null | grep -a -o 'TB=[0-9]* UP=[0-9]*')
   [ -n "$r" ] && { echo "$r" | grep -q 'TB=0 ' || return 0; echo "$r" | grep -q 'UP=0$' && return 0; }
   return 1; }
 echo "[$(date +%T)] waiting for :30000"

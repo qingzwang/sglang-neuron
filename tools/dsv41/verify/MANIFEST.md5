@@ -130,7 +130,7 @@ b8fc009eb6b1c15d4b0d9d9fc38f5189  sglang_neuron/sglang_patches/kernel_kv_handoff
 0f9a31a3aa4f8b45d00f00195ee18184  sglang_neuron/sglang_patches/metrics_off_loop.py
 cc7d2dfa07b1f229416ae737ea876dad  sglang_neuron/sglang_patches/upstream_pins.json
 2b565cd30f689f11de7ab4c7ce7ff41d  tools/dsv41/OPTIMIZATION_LOG.md
-de8df1062c6a58e71726e052cd8155bf  tools/dsv41/README.md
+ca2b4184d3e1a5b24d6a7b9109d8ba6e  tools/dsv41/README.md
 c2208e553edc2fce560cdd3fc7b17690  tools/dsv41/agentx/agg_point_stats.py
 d2f20521c42c7d3ca7bceeb74e7cd6b3  tools/dsv41/agentx/agx_ix.py
 23f4a29e4eb4d328852ff95324fee95a  tools/dsv41/agentx/agx_run.sh
@@ -154,7 +154,7 @@ aa1d790a17436367c2a503df972eb28c  tools/dsv41/evals/eval_acc.py
 c4c13b815a152ebfc94d873b632f2f3d  tools/dsv41/evals/run_evals.sh
 bcdeb4c5c38feee1baa8486c37c71ff4  tools/dsv41/pd/build_stores.sh
 a6562343de79419b8fba11ac4716d33e  tools/dsv41/pd/build_token_map.sh
-913b1f375013a49de0d5d0f046b135e3  tools/dsv41/pd/fresh_agg.sh
+ee0dc98940d2d67d6a858df009cb6c35  tools/dsv41/pd/fresh_agg.sh
 967117476d4fef861aa1773a9f5efc1e  tools/dsv41/pd/fresh_pd.sh
 de78a9cd884083f39b643e41bfee6bf8  tools/dsv41/pd/hang_capture.sh
 2bc60580b726ee27c37aca742e0eeac4  tools/dsv41/pd/hbm_snap.sh
@@ -173,7 +173,7 @@ ea2b9ced1ddd029509e21c1a5ef00bcc  tools/dsv41/pd/stop_pd_node.sh
 249ab3b9c77349ab94974789309d855c  tools/dsv41/ref/ref_pf.py
 4816107b94faedf9c5074acc46814a45  tools/dsv41/tests/agg_conv_win.py
 5661478f7eaa160e2698f9071d633e59  tools/dsv41/tests/agg_fp8_kernels.py
-ad0dceede6ceaedff6c9cd9885740a38  tools/dsv41/tests/agg_handoff.py
+f708a711487dd3deec230d9f6900ca35  tools/dsv41/tests/agg_handoff.py
 64d1b358c0de10ed9af52f39a5c67d97  tools/dsv41/tests/agg_longprobe.py
 b81cc4d2889b1ef6b0b005841f71446a  tools/dsv41/tests/agx_corpus.py
 cdba2d19a924574735c85427ef07bb00  tools/dsv41/tests/check_probes.py
@@ -221,6 +221,7 @@ e31e69d2d137b99b7b2a45c7c36896cc  tools/dsv41/verify/results/sdk234_agg/evals_ev
 e7676bf8d9cbf9fbd71f074a63b3a5ca  tools/dsv41/verify/results/sdk234_agg/launch_env.txt
 51705d52ea3318876dda2ac83b6c359c  tools/dsv41/verify/results/sdk234_agg/memory_fit.txt
 13c60ea8869ec7d35acdb03133165502  tools/dsv41/verify/results/sdk234_agg/programs_ir.txt
+50835c9374da8473d9562fdad69afec7  tools/dsv41/verify/results/sdk234_agg/retest_clean.txt
 6255ddb53fe524a7904bcb6b8e733f9e  tools/dsv41/verify/results/sdk234_clean/agentx_c2agx3.txt
 6fc3a4f6b94e40a64f1a1abbf250a9e0  tools/dsv41/verify/results/sdk234_clean/agentx_c2agx4.txt
 388a4f2421215428bd987142e9b7c00d  tools/dsv41/verify/results/sdk234_clean/evals_c2r1_c2e2.txt

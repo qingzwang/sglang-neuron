@@ -1,0 +1,61 @@
+# Re-test of dsv41-trn2-agg-clean a6609e6 from a clean clone (verify/AGG_RETEST.md), 2026-12-22, SDK 2.34, both trn2.48xlarge nodes
+# in parallel, each node one aggregated server (16 chips). Code: git bundle of the branch -> git clone on each node -> MANIFEST_OK ->
+# install_clean.sh INSTALL_OK (246 manifest files; dsv41cp d602b412 dsv41pf ba06bbec dsv41gk 7d0065fa dsv41serve be59a82c) ->
+# fetch_nkilib.sh NKILIB_OK 7c9c5314 patched -> ENV_OK, HOST_CHECK PASS. Node p = 172.31.42.175 (AGG_NODE=prefill), node d =
+# 172.31.37.223 (AGG_NODE=decode). Stores, token map (md5 51370884) and prefill weight cache: the nodes' existing node-built ones,
+# reused because the builder code is the branch's (store_attn / store_attn_fp8 / store_moe / store_dspark / weights / quant /
+# build_token_map md5-identical; the weight cache's builder differs only in the path lookup); node d's copies list equal to node
+# p's ((path, size) md5). Compile caches empty at the first start (cold: READY in 17.4 min on both nodes).
+#
+# Two script faults found and fixed in the commit after a6609e6 (no engine / server code changed; the runs below used the
+# fixed driver-side fresh_agg.sh and, for agg_ho only, the fixed test outside the clean checkout):
+#   pd/fresh_agg.sh: dead() took "no sglang.launch_server process" for an exit; serve_agg.sh runs its set-up before it execs
+#     the server, so the first check (10 s after the start) failed the start on both nodes. Now serve_agg.sh counts as alive.
+#   tests/agg_handoff.py: kv_stage made with torch.zeros(device=...) = a compiled _to_copy over the 1.31 G-element 1M buffer,
+#     which neuronx-cc rejects ("illegal reinterpretable shape"); now made on the host and moved, as the serving loader does.
+#
+# Bring-up (fresh_agg.sh, AL 0, DSV41_AGG_HO_CHECK=8), both nodes: serve_agg: ctx 1048576 tokens 3145728 share default runtime
+# decode; prefill engine on the GK's tensors (engram,kv_stage,layers,prep), HBM allocated 18.96 GiB, own weights as FP8
+# (eg8,fr8,sh8) 1,035,468,800 values, exact 1,035,352,959 (99.989 %); hand-off program compiled; no batched finals; 0 Tracebacks.
+# Device memory at READY 22.400 GiB a core (pair 22.760) on both. HO_CHECK: 8 / 8 hand-offs a node, item mismatches 0,
+# kv_stage identical on all ranks. Node d: 8 prompts of 4,009-280,609 tokens answered right, longprobe 100K 4 / 4.
+#
+# One-node tests (node d, server stopped):
+#   agg_ho   (fixed test) EXIT=0, HOTEST done: ctx 1M, window 737,280, 9 cases verified (P 1,000 .. 828,027 incl. two 2-window
+#            hand-offs: 51 / 50 pieces in 198 / 186 ms); the unfixed test fails to compile (above)
+#   agg_fp8  EXIT=0: linear8, shared_mlp8, front8 qr / kv, eg linear8 0 differing outputs; o_path8 104 of 2,621,440 (one ulp; doc ~101)
+#   agg_conv EXIT=0: differing elements [0, 0, 0, 0] in all 4 cases
+#
+# Accuracy (node p, fresh server ev1, real acceptance, evals/evals_agg.sh on the node):
+mmlupro (standard 1,000): 84.90 (849 / 1000), no answer 3, truncated 3, request errors 0   [measured 84.80]
+gsm8k (1,319): 96.82 (1277 / 1319), no answer 0, truncated 0, request errors 0              [measured 96.89]
+aime 2025 x8, runs a / b / c: 72.50 / 71.67 / 74.17; pooled 720: 72.78 (524 / 720), request errors 0   [measured 74.86; runs 72.92 / 77.92 / 73.75]
+#   MMLU-Pro +1 and GSM8K -1 question: noise. AIME pooled -2.08 = 15 of 720 samples, more than the ~1 point MMLU-Pro / AIME
+#   repeat spread but every run inside the measured build's own single-run range, and under one standard error of a
+#   difference of two pooled 720-sample scores at p 0.74 (~2.3 points); 1P1D decode v2's clean re-test had 71.25 / 72.36.
+#   Server over the evals and the probe: 0 faults, memory peak 22.440 GiB (measured 22.436).
+# Long probe (830K tokens): P 828,027, 2 windows, 30.0 s: first and last record right, the two middle ones wrong = the measured
+#   result in tests/agg_longprobe.py's header.
+#
+# AgentX, 1M corpus, 3600 s, golden AL 3.51, fresh server a point (agentx/agx_run_agg.sh), every point VALID, EXIT=0, 0 server
+# faults; per GPU = per accelerator (16); [measured build c2bebfc].
+rt4 (c4, node p): TTFT mean / p50 / p90 / p95 0.662 / 0.551 / 0.975 / 1.245 s; intvty (full_response) p50 / p90 76.48 / 61.00 tok/s/user; TPOT p50 / p90 13.1 / 16.4 ms; e2el p50 / p90 3.80 / 53.36 s; output 131.6 tok/s; per GPU total 1065 / output 8.23 tok/s; errors 0 / 384
+rt8 (c8, node d): TTFT mean / p50 / p90 / p95 0.659 / 0.517 / 0.999 / 1.294 s; intvty (full_response) p50 / p90 71.19 / 54.11 tok/s/user; TPOT p50 / p90 14.1 / 18.5 ms; e2el p50 / p90 6.12 / 35.38 s; output 264.7 tok/s; per GPU total 2050 / output 16.55 tok/s; errors 0 / 956
+   [fin8: 0.639 / 0.511 / 0.966 / 1.212 s; 71.20 / 53.54; 14.1 / 18.5 ms; 6.17 / 35.51 s; 265.0 tok/s; 2052 / 16.56; 0 / 956]
+rt16 (c16, node p): TTFT mean / p50 / p90 / p95 0.823 / 0.594 / 1.474 / 2.010 s; intvty (full_response) p50 / p90 61.48 / 44.51 tok/s/user; TPOT p50 / p90 16.3 / 22.5 ms; e2el p50 / p90 6.27 / 37.11 s; output 470.2 tok/s; per GPU total 3881 / output 29.39 tok/s; errors 0 / 1733
+   [fin16: 0.813 / 0.588 / 1.438 / 2.066 s; 61.59 / 44.41; 16.2 / 22.5 ms; 6.30 / 37.94 s; 471.5 tok/s; 3891 / 29.47; 0 / 1737]
+rt24 (c24, node d): TTFT mean / p50 / p90 / p95 4.860 / 2.693 / 8.775 / 14.621 s; intvty (full_response) p50 / p90 55.24 / 39.66 tok/s/user; TPOT p50 / p90 18.1 / 25.2 ms; e2el p50 / p90 10.73 / 53.58 s; output 648.1 tok/s; per GPU total 5711 / output 40.50 tok/s; errors 2 / 2449
+#   rt24's 2 errors: client ClientOSError at request write ("Cannot write to closing transport", "Connection reset by peer")
+#   ~1 ms after the request started, 03:00:45 and 03:03:51 UTC: a pooled keep-alive connection closed under the client;
+#   nothing in the server log, 0 faults. c24 runs more sessions than the 16 slots: the TTFT is queueing. c4 / c24: no reference.
+# server side (agentx/agg_point_stats.py over the client's profiling window; hand-off = stage / small regions / admit means):
+#   rt4:  decode period 38.5 ms, 1.87 slots, AL 3.51, decode 77.0 %; prefill busy 4.8 % (384 finals, p50 / p90 0.314 / 0.613 s; 3.7 / 18.3 / 13.1 ms)
+#   rt8:  decode period 37.9 ms (p50 38.0), 3.82 slots, AL 3.54, decode 75.4 %; prefill busy 11.3 % (957 finals 362 s, 0.304 / 0.578 s; 4.4 / 18.8 / 10.2 ms)  [fin8 37.9 ms, 11.2 %]
+#   rt16: decode period 37.6 ms (p50 37.6), 7.64 slots, AL 3.57, decode 65.1 %; prefill busy 21.5 % (1,734 finals 657 s, 0.302 / 0.586 s; 9.0 / 18.4 / 10.4 ms)  [fin16 37.6 ms, 21.6 %]
+#   rt24: decode period 36.8 ms (p50 36.9), 12.66 slots, AL 3.58, decode 52.8 %; prefill busy 33.9 % (2,448 finals 879 s, 0.307 / 0.560 s; chunks 5.1 %, hand-offs 4.6 %: 37.6 / 19.2 / 11.4 ms)
+# device memory a logical core (hbm_snap.sh max over cores, sampled every 10 s): READY / peak rt4 22.43 / 22.47, rt8 22.42 / 22.47,
+#   rt16 22.42 / 22.47, rt24 22.43 / 22.46 GiB [measured READY 22.42, peak fin16 22.469, fin8 22.464]
+#
+# Package (agentx/pkg_agg.sh, harness runtime venv python, slim_sm.py, submitter qzwang, team tencent_datalab, not uploaded):
+# 20261222-qzwang-dsv41flash-trn2-sglang-fp8-agg-offload.tar.gz, conc 4 / 8 / 16 / 24, VALID (error rates 0/384, 0/956, 0/1733,
+# 2/2449), 16,955,323 bytes, md5 1e2bf6b74e5ea2d94da68ac2a26683c6.

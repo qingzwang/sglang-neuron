@@ -10,7 +10,8 @@ Random bf16 records in small prefill stores (nothing weight-derived), kv_stage a
 is staged window by window as AggEngine._admit stages it, and after each window HandOff.verify checks it: every
 rank's own P3 items of the window (dsv41serve.xfer_p3.plan) byte-equal in its kv_stage, and kv_stage over the window
 identical on all 64 ranks (a mismatch raises). Ends with HOTEST done. Measured (ctx 256K, full layout, 6 cases): 0
-mismatches, 1-6 pieces in 6-39 ms; on the served hand-offs (DSV41_AGG_HO_CHECK, 1M, windowed): 0 mismatches."""
+mismatches, 1-6 pieces in 6-39 ms; ctx 1M, window auto (9 cases incl. two 2-window hand-offs of 828,027): verified, 1-51
+pieces in 3-198 ms; on the served hand-offs (DSV41_AGG_HO_CHECK, 1M, windowed): 0 mismatches."""
 import argparse
 import os
 import time
@@ -52,7 +53,9 @@ for n in A.REGIONS:
     r, w = shp[n]
     x = torch.randint(0, 1 << 14, (r, w), generator=g, dtype=torch.int16)  # finite bf16 bit patterns
     stores[n] = x.view(torch.bfloat16).to(D.dev)
-kv = torch.zeros(stage_layout(ctx)["_total"][0] if aw is None else aw[1], dtype=torch.uint8, device=D.dev)
+# built on the host and moved, as the serving loader does (runtime_core.load): a device-side zeros of the 1M buffer
+# (1.31 G uint8) is a compiled _to_copy that neuronx-cc rejects ("illegal reinterpretable shape")
+kv = torch.zeros(stage_layout(ctx)["_total"][0] if aw is None else aw[1], dtype=torch.uint8).to(D.dev)
 core = types.SimpleNamespace(cap=ctx, resident={"kv_stage": kv}, slot_id=D.rank // 4, stage_win=aw)
 pf = types.SimpleNamespace(eng=types.SimpleNamespace(stores=stores, pages=pages), rank=D.rank,
                            group=D.dist.group.WORLD)
