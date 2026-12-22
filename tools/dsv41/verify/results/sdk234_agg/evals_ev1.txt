@@ -1,0 +1,9 @@
+# Evals of the aggregated one-node server, real acceptance (queue depth 1 fallback), fresh server ev1, clean install of the
+# measured build (66589d5 engine files = c2bebfc's) in the final configuration, evals/evals_agg.sh order and arguments:
+# greedy no-think at 16 concurrent; AIME T 0.9 top_p 1.0 x8 in three runs
+mmlupro (standard 1,000): 84.80 (848 / 1000), no answer 2, truncated 2, request errors 0
+gsm8k (1,319): 96.89 (1278 / 1319), no answer 0, truncated 0, request errors 0
+aime 2025 x8, runs a / b / c: 72.92 / 77.92 / 73.75; pooled 720: 74.86 (539 / 720), request errors 0
+# server over the evals: 0 Tracebacks / BAD_EVENT / NRT faults; device memory peak 22.436 GiB a core
+# earlier builds of the same mode: GSM8K 96.89 at ctx 256K (bf16 prefill weights, a3), 96.82 at 1M (m1b), 96.89 at 1M (mb2)
+# 1P1D decode v2 (v2sev, agx tables): GSM8K 97.12, MMLU-Pro 85.40, AIME x8 pooled 74.03

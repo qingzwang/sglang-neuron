@@ -1,0 +1,63 @@
+# Device programs of this branch (dsv41-trn2-agg-clean) against the measured builds, host only (no device): kernel IR
+# before neuronx-cc (StandaloneKernel trace with the executor and neuronx-cc stubbed), source locations stripped, SDK 2.34
+# venv, the pinned public nki-library + patch; decode programs as the serving core builds them for rank 0 at context 1M
+# (DSv41GKCore.compile with wrap_nki / torch.compile captured), prefill kernels as dsv41pf/kernels launches them (LNC 2),
+# the hand-off program with the regions / world dsv41serve.agg.HandOff builds. Zero inputs (the trace reads shapes / dtypes).
+# (1) DSV41_AGG unset (the 1P1D release path, the queued depth-2 targets of the three expert variants + drafter, depth 1,
+#     the admit conversion kv_convert_all, the prefill kernels of the changed files) vs 6b157ec (dsv41-trn2-pd-decode-v2).
+# (2) the aggregated defaults (DSV41_AGG=1 DSV41_MOE_SPARSE=0 DSV41_CTX=DSV41CP_MAXP=1048576 DSV41CP_BATCH_FINALS=0, no
+#     DSV41_AGG_SHARE) vs the measured build c2bebfc with the measured runs' DSV41_AGG_SHARE=moe,engram,cbuf,attn,router,
+#     sh8,fr8,eg8: dense-expert target (queued depth 2 = AgentX, depth 1 = evals), drafter, the windowed admit conversion
+#     kv_convert_win (window 737,280), the FP8 prefill kernels at their call shapes, route with the bf16 gate, the hand-off.
+## (1) release path: clean tree (DSV41_AGG unset) vs 6b157ec
+rel q target_0: IR_IDENTICAL 344234 lines (source locations stripped)
+rel q target_1: IR_IDENTICAL 393022 lines (source locations stripped)
+rel q target_2: IR_IDENTICAL 458216 lines (source locations stripped)
+rel q dspark: IR_IDENTICAL 30637 lines (source locations stripped)
+rel q conv: IR_IDENTICAL 2050 lines (source locations stripped)
+rel d1 target_0: IR_IDENTICAL 343944 lines (source locations stripped)
+rel d1 target_1: IR_IDENTICAL 392732 lines (source locations stripped)
+rel d1 target_2: IR_IDENTICAL 457926 lines (source locations stripped)
+rel d1 dspark: IR_IDENTICAL 30545 lines (source locations stripped)
+rel d1 conv: IR_IDENTICAL 2050 lines (source locations stripped)
+rel pf attn_front_256: IR_IDENTICAL 1830 lines (source locations stripped)
+rel pf attn_front_128: IR_IDENTICAL 1830 lines (source locations stripped)
+rel pf linear_2048: IR_IDENTICAL 5850 lines (source locations stripped)
+rel pf linear_256: IR_IDENTICAL 1314 lines (source locations stripped)
+rel pf shared_mlp_2048: IR_IDENTICAL 9032 lines (source locations stripped)
+rel pf shared_mlp_256: IR_IDENTICAL 1892 lines (source locations stripped)
+rel pf o_path_2048: IR_IDENTICAL 13570 lines (source locations stripped)
+rel pf o_path_256: IR_IDENTICAL 2734 lines (source locations stripped)
+rel pf route_2048: IR_IDENTICAL 4920 lines (source locations stripped)
+rel pf route_256: IR_IDENTICAL 650 lines (source locations stripped)
+## (2) aggregated path: clean tree (defaults) vs c2bebfc (measured env)
+agg q dense: IR_IDENTICAL 552834 lines (source locations stripped)
+agg q dspark: IR_IDENTICAL 30637 lines (source locations stripped)
+agg q conv: IR_IDENTICAL 2162 lines (source locations stripped)
+agg d1 dense: IR_IDENTICAL 552544 lines (source locations stripped)
+agg d1 dspark: IR_IDENTICAL 30545 lines (source locations stripped)
+agg d1 conv: IR_IDENTICAL 2162 lines (source locations stripped)
+agg pf linear8_2048: IR_IDENTICAL 6426 lines (source locations stripped)
+agg pf linear8_256: IR_IDENTICAL 1442 lines (source locations stripped)
+agg pf eg8_2048: IR_IDENTICAL 61698 lines (source locations stripped)
+agg pf eg8_256: IR_IDENTICAL 16310 lines (source locations stripped)
+agg pf o_path8_2048: IR_IDENTICAL 14614 lines (source locations stripped)
+agg pf o_path8_256: IR_IDENTICAL 2966 lines (source locations stripped)
+agg pf shared_mlp8_2048: IR_IDENTICAL 9536 lines (source locations stripped)
+agg pf shared_mlp8_256: IR_IDENTICAL 2004 lines (source locations stripped)
+agg pf front8_256: IR_IDENTICAL 1854 lines (source locations stripped)
+agg pf front8_128: IR_IDENTICAL 1854 lines (source locations stripped)
+agg pf route_2048_bf16: IR_IDENTICAL 4920 lines (source locations stripped)
+agg pf route_256_bf16: IR_IDENTICAL 650 lines (source locations stripped)
+agg pf handoff_32: IR_IDENTICAL 564 lines (source locations stripped)
+## controls (expected to differ)
+control agg q/dense vs rel q/target_0 (clean): IR_DIFFERENT first at line 2 of 2523+; 2001+ differing lines
+control agg q/conv (kv_convert_win) vs rel q/conv (kv_convert_all) (clean): IR_DIFFERENT first at line 2 of 2062+; 2001+ differing lines
+control agg q/dense vs agg d1/dense (clean): IR_DIFFERENT first at line 2 of 2038+; 2001+ differing lines
+control agg pf linear8_256 vs rel pf linear_256 (clean): IR_DIFFERENT first at line 2 of 1442+; 1331 differing lines
+# every trace RC=0 (58 traces); the Python packages' import of DSV41_AGG_SHARE: both trees give
+#   {attn, cbuf, eg8, engram, fr8, moe, router, sh8} and agg_window(1048576) = (737280, 1314914304 B)
+# host code against c2bebfc (git diff c2bebfc -- sglang_neuron): dsv41cp/engine.py, dsv41gk/kvstage.py, dsv41pf/engine.py:
+#   one comment line each (AST equal); dsv41serve/agg.py: the module docstring, two comments, SHARE_DEFAULT =
+#   "moe,engram,cbuf,attn,router,sh8,fr8,eg8" as the DSV41_AGG_SHARE default (was moe,engram,cbuf; the measured runs set
+#   the full list), the unused alias sh8_hook removed. Every other file of sglang_neuron is byte-identical to c2bebfc.

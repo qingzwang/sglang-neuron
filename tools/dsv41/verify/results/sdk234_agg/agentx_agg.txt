@@ -1,0 +1,21 @@
+# AgentX, 1M corpus, acceptance length 3.51 (golden-AL synthetic), the aggregated one-node server (one trn2.48xlarge, 16
+# chips), SDK 2.34, measured build c2bebfc in the final configuration (= serve_agg.sh's defaults of this branch), a fresh
+# server a point; agentx/agx_ix.py summaries; per GPU = per accelerator (16). Client errors 0 in every point, VALID.
+fin16 (c16, 3600 s): TTFT mean / p50 / p90 / p95 0.813 / 0.588 / 1.438 / 2.066 s; intvty (full_response) p50 / p90 61.59 / 44.41 tok/s/user; TPOT p50 / p90 16.2 / 22.5 ms; e2el p50 / p90 6.30 / 37.94 s; output 471.5 tok/s; per GPU total 3891 / output 29.47 tok/s
+fin8 (c8, 3600 s): TTFT mean / p50 / p90 / p95 0.639 / 0.511 / 0.966 / 1.212 s; intvty (full_response) p50 / p90 71.20 / 53.54 tok/s/user; TPOT p50 / p90 14.1 / 18.5 ms; e2el p50 / p90 6.17 / 35.51 s; output 265.0 tok/s; per GPU total 2052 / output 16.56 tok/s
+agx2c (c16, 1800 s): TTFT mean / p50 / p90 / p95 0.813 / 0.563 / 1.409 / 2.046 s; intvty (full_response) p50 / p90 64.76 / 46.57 tok/s/user; TPOT p50 / p90 15.4 / 21.4 ms; e2el p50 / p90 6.97 / 37.90 s; output 422.6 tok/s; per GPU total 3219 / output 26.41 tok/s
+pdi4 (c16, 1800 s, --prefill-decode-interval 4): TTFT mean / p50 / p90 / p95 0.925 / 0.645 / 1.665 / 2.217 s; intvty (full_response) p50 / p90 65.48 / 46.23 tok/s/user; TPOT p50 / p90 15.3 / 21.6 ms; e2el p50 / p90 7.38 / 38.37 s; output 421.8 tok/s; per GPU total 3209 / output 26.36 tok/s
+pdi12 (c16, 1800 s, --prefill-decode-interval 12): TTFT mean / p50 / p90 / p95 1.170 / 0.743 / 2.219 / 2.846 s; intvty (full_response) p50 / p90 64.50 / 47.12 tok/s/user; TPOT p50 / p90 15.5 / 21.2 ms; e2el p50 / p90 7.31 / 38.78 s; output 421.0 tok/s; per GPU total 3198 / output 26.32 tok/s
+# server side (agentx/agg_point_stats.py over the client's profiling window; hand-off = stage / small regions / admit means):
+#   fin16: decode period 37.6 ms (p50 37.7), 7.67 decoding slots, AL 3.57, decode 65.2 % of the wall time; prefill busy 21.6 %
+#          (1,737 finals 658 s, final call p50 / p90 0.302 / 0.586 s; chunks 1.6 %; hand-offs 1.8 %: 8.2 / 18.7 / 10.6 ms)
+#   fin8:  decode period 37.9 ms, 3.83 slots, AL 3.54, decode 75.5 %; prefill busy 11.2 % (958 finals 363 s, p50 / p90 0.307 / 0.585 s)
+#   agx2c: decode period 37.5 ms (p50 37.6), 6.58 slots, AL 3.56, decode 68 %; prefill busy 18.9 % (finals 15.7 %, p50 / p90
+#          0.311 / 0.608 s; chunks 1.5 %; hand-offs 1.6 %: 12.3 / 18.2 / 10.6 ms)
+#   pdi4 / pdi12: decode period 38.5 / 38.3 ms, finals p50 / p90 0.311 / 0.583 and 0.310 / 0.584 s (the interval 0 point is agx2c)
+# device memory a logical core (sysfs total, max over cores): READY 22.42 GiB in every point; peak fin16 22.469, fin8 22.464,
+#   agx2c 22.490, pdi4 22.491, pdi12 22.490 GiB (practical ceiling ~23.4); 0 Tracebacks / BAD_EVENT / NRT faults / timeouts
+# server totals (life of the server): fin16 1,916 hand-offs 4,353 pieces; fin8 1,046 / 1,437; agx2c 893 / 2,207
+# 1P1D references (2 nodes, 32 chips, decode v2, DSV41_MOE_SIZES=agx, verify/results/sdk234_v2 and README):
+#   v2sc16 (c16): TTFT mean 0.859 s; intvty p50 / p90 100.91 / 91.28; output 567.5 tok/s; per GPU total 2469
+#   v2sc8 (c8): TTFT mean 0.668 s; intvty p50 / p90 108.12 / 98.90; output 312.0 tok/s; per GPU total 1221

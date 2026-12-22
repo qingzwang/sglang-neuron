@@ -17,16 +17,19 @@ The four are top-level Python packages (they import each other as `dsv41cp`, `ds
 
 What was kept, dropped and measured: [OPTIMIZATION_LOG.md](OPTIMIZATION_LOG.md).
 
+The same model also runs on ONE node, prefill and decode on the same 64 ranks: "Aggregated one-node deployment"
+below (higher throughput per accelerator, lower interactivity).
+
 ## Layout of this directory
 
 | path | content |
 |---|---|
-| `pd/` | start / stop the pair: `fresh_pd.sh` (driver), `serve_pd.sh` / `start_node.sh` / `stop_pd_node.sh` (on a node), `pd_remote.sh` (ssh or SSM runner), stall watcher and hang capture, `build_stores.sh`, `build_token_map.sh`, `pd.env.example` |
+| `pd/` | start / stop the pair: `fresh_pd.sh` (driver), the aggregated one-node server `fresh_agg.sh` / `serve_agg.sh` / `start_node.sh agg`, `serve_pd.sh` / `start_node.sh` / `stop_pd_node.sh` (on a node), `pd_remote.sh` (ssh or SSM runner), stall watcher and hang capture, `build_stores.sh`, `build_token_map.sh`, `pd.env.example` |
 | `tests_cp/` | prefill engine gates on one node (64 ranks): `gate_devbox.sh`, `run_devbox.sh`, the tests |
-| `tests/` | CPU unit tests of the hand-off plans and host glue; PD request generators and checks (`pd_requests.py`, `check_probes.py`, `pd_soak.py`, `push_oracle.py`), the FP8 record codec reference (`kvfp8_ref.py`) |
-| `evals/` | GSM8K / MMLU-Pro / AIME through the PD front end (`evals_pd.sh`) and the comparison tools |
-| `agentx/` | AgentX point at c16 (`agx_run.sh`), the InferenceX-format report (`agx_ix.py`), TTFT split (`req_split.py`) |
-| `verify/` | install a clean checkout into a fresh directory, file manifest, host checks, the release-defaults check, `PD_RETEST.md` (deploying and re-testing a clean checkout on the pair) |
+| `tests/` | CPU unit tests of the hand-off plans and host glue; PD request generators and checks (`pd_requests.py`, `check_probes.py`, `pd_soak.py`, `push_oracle.py`), the FP8 record codec reference (`kvfp8_ref.py`); the aggregated server's hand-off, FP8-kernel and windowed-conversion checks (`agg_*.py`, `run_onecore.sh`) |
+| `evals/` | GSM8K / MMLU-Pro / AIME through the PD front end (`evals_pd.sh`), of the aggregated server (`evals_agg.sh`) and the comparison tools |
+| `agentx/` | AgentX point at c16 (`agx_run.sh`), the aggregated point (`agx_run_agg.sh`, `agx_watch_agg.sh`, `agg_point_stats.py`, `point_agg.env.template`) and its submission package (`pkg_agg.sh`, `make_meta_agg.py`, `slim_sm.py`), the InferenceX-format report (`agx_ix.py`), TTFT split (`req_split.py`) |
+| `verify/` | install a clean checkout into a fresh directory, file manifest, host checks, the release-defaults check, `PD_RETEST.md` (deploying and re-testing a clean checkout on the pair), `AGG_RETEST.md` (the same for the aggregated one-node server) |
 | `ref/` | `kernel.py`: pure-torch drop-in for the checkpoint's `inference/kernel.py` (the engines' host reference code imports it); `ref_pf.py`: the CPU reference of the prefill hand-off that makes the gate prompts' reference outputs |
 
 ## Prerequisites (not in this repository)
@@ -854,6 +857,149 @@ the measured runs) and in the text of the MoE counter log line.
 - A request's output depends on the other live rows of its step (they enter the expert selection), so it repeats
   only for an identical batch.
 - Top-p / top-k requests are not served under queued launches (synthetic acceptance only, a benchmark mode).
+
+## Aggregated one-node deployment (`DSV41_AGG=1`, branch `dsv41-trn2-agg-clean`)
+
+One trn2.48xlarge serves DeepSeek-V4.1-Flash alone: one SGLang-neuron server without `--disaggregation-mode`, prefill
+and decode on the same 64 ranks (16 chips x 4 logical cores). Each rank's model host owns both engines - the decode GK
+(dense routed experts) and the `dsv41cp` prefill engine on the GK's tensors - and SGLang's own scheduler interleaves
+their forwards (an EXTEND runs the prefill, a DECODE the GK; one program on all ranks at a time). After a request's
+final prefill call a local 64-rank hand-off program stages its FP8 KV records in the GK's `kv_stage` (one world
+all-gather, no all-to-all; no NIXL, no balancer) and the slot's chip converts them at admission, in the same forward.
+Code: `dsv41serve/agg.py`, `dsv41serve/agg_kernel.py`, the engine hooks of the first commit of this branch.
+
+**When to use it.** Against the 1P1D pair it gives 1.6-1.7x the total throughput per accelerator at the same or lower
+TTFT, for 34-39 % lower interactivity p50 (46-51 % at p90): every decode step waits while a prefill runs on the same
+ranks (11-22 % of the wall time on AgentX), and the decode runs dense experts (the touched-only experts of "Decode v2"
+need the TP-sliced store, which the prefill cannot share), ~4 ms a step more. Use it where accelerators are the cost
+and ~60-70 tok/s/user is enough; use 1P1D for interactivity.
+
+### HBM budget and what is shared
+
+A logical core has 24 GiB, ~23.4 usable in practice (a program load failed at 23.02 GiB, a run-time DMA-ring
+allocation at 23.44). The decode v2 node holds ~19.2 GiB a core and the prefill node ~21.2: two copies do not fit. The
+prefill keeps no copy of what the GK holds (`DSV41_AGG_SHARE`, all items on by default):
+
+| item | how | saving a core |
+|---|---|---|
+| `moe` routed experts | the GK's dense EP64 expert tensors as per-layer dtype views (same values as the prefill's weight cache: scales byte-equal, codes value-equal; FP4 -0 differs in encoding only); the decode runs `DSV41_MOE_SPARSE=0` | 7.9 GiB |
+| `engram` Engram tables | the GK's device shards (the same bytes) | 2.95 GiB |
+| `cbuf` gathered context | the prefill's six FP8-reader context buffers are views of `kv_stage` (never live at the same time); cut A: `kv_stage` sized to those buffers (1.225 GiB at 1M) and holding the decode's records of a window of 737,280 positions; a longer hand-off is staged and converted window by window (`kv_convert_win`) | 1.2 + 0.5 GiB |
+| `attn` wq_b / wo_a / wo_b | the GK's FP8 codes + column scales read in place (`linear_fp8_kernel`, `o_path_fp8_kernel`) | 2.19 GiB |
+| `router` | the GK's bf16 router (value for value the prefill's fp32 gate; `route_kernel` with a bf16 gate) | 0.29 GiB |
+| `sh8` / `fr8` / `eg8` | the prefill's own shared expert, wq_a / wkv and Engram projection converted on the host at load to e4m3 codes + power-of-two column scales (99.989 % exact, the rest flushed tiny values; `shared_mlp_fp8_kernel`, `attn_front_fp8_kernel`, `linear_fp8_kernel`) | 0.33 + 0.64 GiB |
+
+Plus: no batched-final programs (`DSV41CP_BATCH_FINALS=0`, -0.51 GiB: their code and scratch). Measured at 1M context
+with a 3,145,728-token pool: **22.42 GiB a core at READY, 22.44-22.49 at peak** over every point (~0.9 GiB margin).
+The pool costs 0.355 GiB a core a 1M tokens; context costs ~1.21 GiB a core a 256K positions (slot caches + stage).
+Steps of the fit: `verify/results/sdk234_agg/memory_fit.txt`.
+
+### Deployment
+
+The node needs both roles' data, on the same node (README "Prerequisites"; one `pd.env` holds both):
+1. The decode stores (`DSV41_STORE`: `attn`, `attn_fp8`, `moe` - the dense experts the prefill shares -, `dspark`):
+   `SKIP_TS=1 pd/build_stores.sh` (the TP-sliced `moe_ts` store is not read in this mode).
+2. The Engram token map (`pd/build_token_map.sh`, `DSV41CP_ENGRAM_TOKEN_MAP`) and the prefill engine's weight cache
+   (`DSV41PF_WCACHE`, built from the checkpoint at the first start if empty; ~870 GB). `PF_ROOT` is the server's run
+   directory (`hf/chat_template.jinja`, `env/recipe_pkg`, logs, the compile cache `agg_cache/`).
+3. `pd.env`: `AGG_NODE=prefill` or `decode` (which node of `pd.env` runs it; a one-node site sets that node as the
+   prefill node), the remote runner and paths as for the pair.
+4. From the driver: `pd/fresh_agg.sh <tag>` (stop, drop the node's page cache, `start_node.sh agg agg_<tag>`, wait for
+   `:30000`, three warm-up requests; ends `FRESH_AGG_READY <tag>`; `AL=3.51` for AgentX). On the node by hand:
+   `pd/start_node.sh agg <name> [K=V ...]` or `pd/serve_agg.sh` itself. A first start compiles every program (~17 min
+   to READY), later ~10 min. Requests go to `http://<node>:30000/v1/chat/completions`.
+5. Checks: `evals/evals_agg.sh <outdir>` (real acceptance), `agentx/agx_run_agg.sh <name> [3600] [16]` (fresh server,
+   VOID on any server fault), `tests/agg_longprobe.py` (a split hand-off), the tests below.
+
+### Switches (defaults = the measured configuration; `serve_agg.sh` alone serves it)
+
+| switch (default) | effect / when to change |
+|---|---|
+| `AGG_TOKENS` (`3145728`) | SGLang's pool = the prefill stores. A running request keeps its prompt pages until it finishes, so the pool must hold the running prompts (3M held them ~98 % of an AgentX c16 hour; above it SGLang queues). 1,048,576 limited AgentX c16 to 2-4 running requests |
+| `DSV41_CTX` (`1048576`) | context of a slot = the prefill's single bucket, a multiple of 16K; smaller frees ~1.2 GiB a 256K |
+| `PD_INTERVAL` (unset = 0) | SGLang `--prefill-decode-interval`: at c16, 4 / 12 cost +0.11 / +0.36 s TTFT mean and moved interactivity p90 by -0.34 / +0.55 (noise level); 0 kept |
+| `DSV41_AGG_SHARE` (`moe,engram,cbuf,attn,router,sh8,fr8,eg8`) | fallback only: a subset needs a smaller context (`moe,engram,cbuf` fits 256K: 22.22 GiB with a 1M pool) |
+| `DSV41_AGG_STAGE_WIN` (`auto`) | `kv_stage` window in positions (auto = 737,280 at 1M); `0` = the release's full layout (does not fit at 1M) |
+| `AGG_RT` (`decode`) | the ranks' runtime settings: the PD decode role's (measured; both engines ran under them, no stall); `prefill` = the PD prefill's (fallback, not measured here) |
+| `HICACHE` (`1`), `HICACHE_RATIO` (`8`) | HiCache host tier over the stores, write-through |
+| `DSV41_SYNTHETIC_AL` (`0`) | golden-AL synthetic acceptance (AgentX 3.51): queued launches at depth 2; real acceptance runs depth 1 |
+| `DSV41_AGG_HO_CHECK` (`0`) | verify the first N hand-offs byte for byte against the P3 push geometry on every rank (a mismatch raises) |
+| `DSV41_AGG_LOG` (`1`) | one log line a hand-off: pieces, stage / small regions / admit ms, totals |
+
+Fixed by `serve_agg.sh`: `DSV41_AGG=1`, `DSV41_MOE_SPARSE=0`, `DSV41CP_BATCH_FINALS=0`, `DSV41CP_MAXP=DSV41_CTX`; the
+Engram tables stay on the device (the GK's and the prefill's defaults).
+
+### Results (SDK 2.34; summaries in `verify/results/sdk234_agg/`)
+
+Measured build `c2bebfc` of `dsv41-trn2-agg` in the final configuration, whose device programs this branch reproduces
+(below). AgentX, 1M corpus, 1 h, AL 3.51, a fresh server a point, VALID, 0 client errors, 0 server faults:
+
+| | agg c8 `fin8` (16 chips) | 1P1D c8 `v2sc8` (32 chips) | agg c16 `fin16` (16 chips) | 1P1D c16 `v2sc16` (32 chips) |
+|---|---|---|---|---|
+| TTFT mean / p50 / p90 / p95 | 0.639 / 0.511 / 0.966 / 1.212 s | 0.668 / 0.520 / 1.021 / 1.289 s | 0.813 / 0.588 / 1.438 / 2.066 s | 0.859 / 0.635 / 1.523 / 2.047 s |
+| interactivity (full response) p50 / p90 | **71.20 / 53.54** tok/s/user | 108.12 / 98.90 | **61.59 / 44.41** | 100.91 / 91.28 |
+| TPOT p50 / p90 | 14.1 / 18.5 ms | 9.2 / 10.1 ms | 16.2 / 22.5 ms | 9.9 / 10.9 ms |
+| output throughput | 265.0 tok/s | 312.0 tok/s | 471.5 tok/s | 567.5 tok/s |
+| total / output per accelerator | **2,052** / 16.56 tok/s (1.68x) | 1,221 / 9.75 | **3,891** / 29.47 tok/s (1.58x) | 2,469 / 17.73 |
+| decode period (slots) | 37.9 ms (3.8) | 34.07 ms | 37.6 ms (7.7) | 33.35 ms |
+| prefill busy share of the wall time | 11.2 % | (own node) | 21.6 % (finals 0.302 / 0.586 s p50 / p90) | (own node) |
+
+30-min c16 points: `agx2c` (interval 0) 64.76 / 46.57, TTFT 0.813 s, 3,219 per accelerator; `pdi4` 65.48 / 46.23,
+0.925 s; `pdi12` 64.50 / 47.12, 1.170 s. Hand-off a request: stage 8-12 ms, small regions 18-19 ms, admit 10.6 ms.
+
+Accuracy (fresh server `ev1`, real acceptance): **GSM8K 96.89**, **MMLU-Pro standard 1,000 84.80**, **AIME 2025 x8
+pooled 74.86** (runs 72.92 / 77.92 / 73.75); 1P1D decode v2: 97.12 / 85.40 / 74.03. Long-context retrieval over a
+two-window hand-off (828K tokens): see `tests/agg_longprobe.py`'s header.
+
+#### Re-test from a clean clone of this branch (to be filled: `verify/AGG_RETEST.md`)
+
+| | c4 | c8 | c16 | c24 |
+|---|---|---|---|---|
+| run name | `<TBD>` | `<TBD>` | `<TBD>` | `<TBD>` |
+| TTFT mean / p50 / p90 / p95 | `<TBD>` | `<TBD>` (measured 0.639 / 0.511 / 0.966 / 1.212) | `<TBD>` (measured 0.813 / 0.588 / 1.438 / 2.066) | `<TBD>` |
+| interactivity p50 / p90 | `<TBD>` | `<TBD>` (71.20 / 53.54) | `<TBD>` (61.59 / 44.41) | `<TBD>` |
+| output / total per accelerator | `<TBD>` | `<TBD>` (265.0 / 2,052) | `<TBD>` (471.5 / 3,891) | `<TBD>` |
+| decode period, prefill busy | `<TBD>` | `<TBD>` (37.9 ms, 11.2 %) | `<TBD>` (37.6 ms, 21.6 %) | `<TBD>` |
+| device memory READY / peak | `<TBD>` | `<TBD>` | `<TBD>` (22.42 / 22.47) | `<TBD>` |
+
+Accuracy of the clean install: GSM8K `<TBD>` (96.89), MMLU-Pro `<TBD>` (84.80), AIME x8 pooled `<TBD>` (74.86).
+c4 and c24 were not measured on the source build (no reference numbers; c24 queues requests beyond the 16 slots).
+
+### The device programs are the measured build's
+
+Host only (no device), the method of "Decode v2": kernel IR before neuronx-cc, source locations stripped, traced from
+this branch and the measured build `c2bebfc` (SDK 2.34 venv, the pinned public nki-library): with `DSV41_AGG` unset
+the release programs (decode targets of the three variants and drafter at depth 2 and 1, admit conversion, the
+prefill kernels whose files changed) equal `6b157ec`'s; with the aggregated defaults the dense-expert decode target
+and drafter at depth 2 and 1, the windowed admit conversion, the FP8 prefill kernels, the bf16-gate route and the
+hand-off program equal the measured build's (`verify/results/sdk234_agg/programs_ir.txt`). The launch environment and
+command line of `serve_agg.sh` with no setting equal the measured runs' except paths and `DSV41_AGG_SHARE`, which the
+measured runs passed and is now the code default (`launch_env.txt`).
+
+### Tests
+
+- `tests/agg_handoff.py` (64 ranks, `tests_cp/run_devbox.sh`): the hand-off program against the P3 push geometry,
+  serving geometry by default (1M, windowed, split hand-offs), `--ctx 262144 --win 0` for the full layout.
+- `tests/agg_fp8_kernels.py` (one core, `tests/run_onecore.sh`): the five FP8 prefill kernels against the bf16 ones.
+- `tests/agg_conv_win.py` (one core): the windowed conversion against `kv_convert_all`, byte-equal.
+- `tests/agg_longprobe.py` (client): synthetic long-context retrieval across a split hand-off.
+
+### Known issues
+
+- Interactivity: 34-39 % below 1P1D at p50 (46-51 % at p90): decoding stops while a prefill runs on the same ranks,
+  and the decode runs dense experts (~37.6 ms a step at 7.7 slots against 33.35 ms). A touched-only decode on the EP
+  store is the open lever (not built).
+- Long cold prefills stall decoding: a 1M-token cold prompt is ~61 chunk calls (~60 s) during which every decoding
+  request waits between chunks' rounds; `--prefill-decode-interval` only reorders the stalls (Switches).
+- Memory margin ~0.9 GiB a core at 1M: a larger pool, batched finals or another resident program can push a core
+  past the practical ceiling (an out-of-memory then ends the server: program load or DMA-ring allocation).
+- Engram tables in host memory were measured and are not used: -2.91 GiB a core, but +4.0 / +4.3 / +4.8 ms a decode
+  step at 4 / 8 / 16 requests (+9 to +11 %; depth 1 forced and the host lookup on the critical path), and a ~100K
+  final +0.21 s with host rows in the prefill. Worth it only if a later item needs ~3 GiB more a core (c32, a larger
+  pool).
+- The small-region broadcast of a hand-off (host group, ~3 MB) is 18-19 ms of the ~38 ms a request; the FP8 prefill
+  kernels are +5-9 % a call on wq_b / wo_a / wo_b (the scale is a separate pass at the PSUM evacuation).
+- Real acceptance (evals, real traffic) runs the decode at depth 1, as on the pair.
 
 ## Verifying a clean checkout
 

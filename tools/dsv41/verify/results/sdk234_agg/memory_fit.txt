@@ -1,0 +1,15 @@
+# Device memory of the aggregated one-node server a logical core (24 GiB at LNC2; sysfs total, max over cores; the
+# practical ceiling is ~23.4 GiB: a program load failed at 23.02 and a run-time DMA-ring allocation at 23.44), SDK 2.34
+# phase 0 inventory (per rank): decode v2 ~19.2 GiB + prefill ~21.2 GiB at READY = ~40.4: two weight copies do not fit
+ctx 256K, share moe,engram,cbuf, pool 1,048,576 tokens, batched finals: READY 22.22 GiB (a3; probes 10/10, GSM8K 96.89)
+ctx 1M, + attn,router,sh8, pool 2,097,152: prefill warm-up program load OOM at 23.02 GiB (m1a, not served)
+ctx 1M, + attn,router,sh8, pool 1,048,576: READY 23.38 GiB (m1b; GSM8K 96.82); AgentX c16 with queued launches: run-time
+  DMA-ring allocation OOM at 23.44 after 2.5 min (agx1, VOID)
+ctx 1M, same, no batched finals (DSV41CP_BATCH_FINALS=0): READY 22.873 GiB (-0.51), peak 22.886 over 10 min AgentX (ma1)
+ctx 1M, + cut A (kv_stage = the prefill's buffers, 737,280-position window, -0.50) + fr8,eg8 (-0.64), pool 3,145,728:
+  engines 18.96 GiB allocated, READY 22.401 GiB (mb2); peak 22.467 over probes + long probes + GSM8K 96.89
+final configuration (= serve_agg.sh defaults), every point: READY 22.42, peak 22.436-22.491 GiB: ~0.9 GiB margin
+pool cost 0.355 GiB a core a 1M tokens; slot caches + kv_stage ~1.21 GiB a core a 256K positions of context
+Engram tables in host memory (DSV41_ENGRAM=host, not used): -2.91 GiB a core, decode period +4.0 / +4.3 / +4.8 ms (+9 to
+  +11 %) at 4 / 8 / 16 requests (depth 1 forced + host lookup on the critical path), token-identical 16-prompt gate;
+  prefill with host rows (DSV41CP_ENC2=0): a ~100K final +0.21 s (+70 %), 16K chunk +5 %

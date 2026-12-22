@@ -1,0 +1,73 @@
+# serve_agg.sh launch environment (DSV41* / NEURON_RT* / SGLANG* / TORCH_NEURONX* / NKI_* / UNSAFE* / MALLOC*) and the
+# SGLang command line, captured with a stub python (no server): measured = c2bebfc's serve_agg.sh with the final points'
+# settings (DSV41_CTX=1048576 AGG_TOKENS=3145728 HICACHE_RATIO=8 DSV41_SYNTHETIC_AL=3.51 SGLANG_NEURON_HICACHE_STATS=1
+# DSV41_AGG_SHARE=moe,engram,cbuf,attn,router,sh8,fr8,eg8 DSV41CP_BATCH_FINALS=0); clean = this branch's serve_agg.sh
+# with what pd/fresh_agg.sh AL=3.51 + agentx/agx_run_agg.sh pass (HICACHE_RATIO=8 DSV41_SYNTHETIC_AL=3.51
+# DSV41_SYNTHETIC_SEED=0 SGLANG_NEURON_HICACHE_STATS=1). Paths replaced by <root> / <repo>.
+# diff measured clean (< measured only, > clean only); the command lines (ARGV) are identical:
+  1d0
+  < AGG_TOKENS=3145728
+  11d9
+  < DSV41_AGG_SHARE=moe,engram,cbuf,attn,router,sh8,fr8,eg8
+  18c16
+  < DSV41_PF_HANG_CAPTURE=<root>/meas/repo/tools/dsv41/pd/pd_hang_capture.sh
+  ---
+  > DSV41_PF_HANG_CAPTURE=<repo>/tools/dsv41/pd/pd_hang_capture.sh
+  22,23c20,21
+  < DSV41_REPO=<root>/meas/repo
+  < DSV41_SRC=<root>/meas/repo/sglang_neuron/models/dsv41
+  ---
+  > DSV41_REPO=<root>/clean/repo
+  > DSV41_SRC=<root>/clean/repo/sglang_neuron/models/dsv41
+  25a24
+  > DSV41_SYNTHETIC_SEED=0
+# AGG_TOKENS is the script's input (same --max-total-tokens 3145728); DSV41_AGG_SHARE is the code default now;
+# DSV41_SYNTHETIC_SEED=0 is the GK's default; the rest are install paths.
+# clean launch, full:
+  DSV41CP_BATCH_FINALS=0
+  DSV41CP_DEFER_WARM=0
+  DSV41CP_ENGRAM_TOKEN_MAP=<root>/store/engram_token_map.npy
+  DSV41CP_MAXP=1048576
+  DSV41PF_CACHE=<root>/run/agg_cache
+  DSV41PF_SYNC_PROGRAMS=0
+  DSV41PF_TRACE=1
+  DSV41PF_WCACHE=<root>/wcache
+  DSV41_AGG=1
+  DSV41_CACHE=<root>/run/agg_cache
+  DSV41_CSTATE_OFF=0
+  DSV41_CTX=1048576
+  DSV41_HF_INFERENCE=<root>/hf
+  DSV41_MODEL=<root>/model
+  DSV41_MOE_SPARSE=0
+  DSV41_PF_HANG_CAPTURE=<repo>/tools/dsv41/pd/pd_hang_capture.sh
+  DSV41_PF_HANG_DIR=<root>/run/logs
+  DSV41_PF_REPLAY_DIR=<root>/run/logs/replay
+  DSV41_REF=<root>/ref
+  DSV41_REPO=<root>/clean/repo
+  DSV41_SRC=<root>/clean/repo/sglang_neuron/models/dsv41
+  DSV41_STORE=<root>/store
+  DSV41_SYNTHETIC_AL=3.51
+  DSV41_SYNTHETIC_SEED=0
+  MALLOC_MMAP_THRESHOLD_=1048576
+  MALLOC_TRIM_THRESHOLD_=67108864
+  NEURON_RT_DBG_INTRA_RDH_CHANNEL_BUFFER_SIZE=83886080
+  NEURON_RT_DBG_VECTOR_DGE_SKIP_NOTIF=1
+  NEURON_RT_DISABLE_EXECUTION_BARRIER=1
+  NEURON_RT_EXEC_TIMEOUT=120
+  NEURON_RT_EXPERIMENTAL_CC_CONTROL_FLOW_ENABLE=1
+  NEURON_RT_IO_RING_CACHE_SIZE=4
+  NEURON_RT_VISIBLE_CORES=0-63
+  NEURON_RT_XU_COMPUTE_MAX_QUEUED_REQUESTS=63
+  NEURON_RT_XU_WORKER_ENABLE_LOW_LATENCY_COMPLETION=0
+  NKI_COMPILE_CACHE_URL=<root>/run/agg_cache/nki
+  NKI_ENABLE_TRACE_CACHE=0
+  PF_ROOT=<root>/run
+  SGLANG_NEURON_HICACHE_STATS=1
+  SGLANG_NEURON_SAMPLER=topk_topp
+  SGLANG_SRC=<root>
+  TORCH_NEURONX_ENABLE_STREAMS=1
+  TORCH_NEURONX_HLO_CACHE_DIR=<root>/run/agg_cache/hlo
+  TORCH_NEURONX_NEFF_CACHE_DIR=<root>/run/agg_cache/neff
+  TORCH_NEURONX_NEFF_LOCAL_CACHE_DIR=<root>/run/agg_cache/neff_local
+  UNSAFE_FP8FNCAST=1
+  ARGV -m sglang.launch_server --model-path <root>/model --chat-template <root>/run/hf/chat_template.jinja --speculative-draft-model-path <root>/model --tp-size 64 --ep-size 64 --page-size 512 --context-length 1048064 --speculative-algorithm DSPARK --speculative-dspark-block-size 5 --disable-overlap-schedule --watchdog-timeout 3600 --enable-metrics --enable-cache-report --served-model-name deepseek-ai/DeepSeek-V4.1-Flash --chunked-prefill-size 16384 --max-prefill-tokens 16384 --schedule-policy shortest-prefill-first --max-running-requests 16 --max-total-tokens 3145728 --mem-fraction-static 0.6 --enable-hierarchical-cache --hicache-ratio 8 --hicache-write-policy write_through --host 0.0.0.0 --port 30000

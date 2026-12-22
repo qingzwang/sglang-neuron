@@ -1,13 +1,15 @@
 #!/bin/bash
-# start_node.sh prefill|decode|balancer <name> [K=V ...] (on the node): start one role detached (serve_pd.sh) with the
-# given environment assignments. Refuses while an SGLang server already runs on the node.
+# start_node.sh prefill|decode|balancer|agg <name> [K=V ...] (on the node): start one role detached (serve_pd.sh;
+# agg: serve_agg.sh, the aggregated one-node server) with the given environment assignments. Refuses while an SGLang
+# server already runs on the node.
 #   prefill: under a restart loop (an engine fault or a runtime exec timeout ends the SGLang server; each exit prints
 #            PD_PREFILL_EXIT=<rc> and keeps the /dev/shm launch traces; stop_pd_node.sh touches logs/pd_stop first).
 #            Log: $PF_ROOT/logs/<name>.log
 #   decode / balancer: log $DEC_ROOT/logs/<name>.log (the balancer's request trace: <name>.trace.jsonl)
+#   agg: the aggregated one-node server (no restart loop: a fault ends it), log $PF_ROOT/logs/<name>.log
 ROLE=${1:?role}; N=${2:?name}; shift 2
 HERE=$(cd "$(dirname "$0")" && pwd)
-source $HERE/node_env.sh $([ "$ROLE" = prefill ] && echo prefill || echo decode) || exit 1
+source $HERE/node_env.sh $(case $ROLE in prefill|agg) echo prefill;; *) echo decode;; esac) || exit 1
 for a in "$@"; do export "$a"; done
 case $ROLE in
   prefill)
@@ -18,9 +20,13 @@ case $ROLE in
     n=$(pgrep -fc 'sglang.launch_server|sglang::'); [ "$n" = 0 ] || { echo "BUSY $n"; exit 1; }
     mkdir -p $DEC_ROOT/logs
     setsid nohup bash $HERE/serve_pd.sh decode > $DEC_ROOT/logs/$N.log 2>&1 < /dev/null & ;;
+  agg)
+    n=$(pgrep -fc 'sglang.launch_server|sglang::'); [ "$n" = 0 ] || { echo "BUSY $n"; exit 1; }
+    mkdir -p $PF_ROOT/logs
+    setsid nohup bash $HERE/serve_agg.sh > $PF_ROOT/logs/$N.log 2>&1 < /dev/null & ;;
   balancer)
     mkdir -p $DEC_ROOT/logs
     BALANCER_TRACE=$DEC_ROOT/logs/$N.trace.jsonl setsid nohup bash $HERE/serve_pd.sh balancer > $DEC_ROOT/logs/$N.log 2>&1 < /dev/null & ;;
-  *) echo "role: prefill | decode | balancer"; exit 2 ;;
+  *) echo "role: prefill | decode | balancer | agg"; exit 2 ;;
 esac
 echo "started $N"

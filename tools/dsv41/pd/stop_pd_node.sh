@@ -8,7 +8,7 @@ source $HERE/load_env.sh || exit 1
 [ -n "${PF_ROOT:-}" ] && touch $PF_ROOT/logs/pd_stop 2>/dev/null  # the prefill restart loop exits instead of restarting
 # multiprocessing.spawn: a scheduler the launcher is still spawning carries that command line until it names itself
 # sglang::scheduler_* (a stop during a server's start otherwise leaves orphans that appear after the check)
-P='sglang::|sglang.launch_server|serve_pd.sh|multiprocessing.spawn|multiprocessing.resource_tracker'
+P='sglang::|sglang.launch_server|serve_pd.sh|serve_agg.sh|multiprocessing.spawn|multiprocessing.resource_tracker'
 [ "$W" = balancer ] && P='disaggregation.balancer'
 [ "$W" = all ] && P="$P|disaggregation.balancer"
 pkill -TERM -f "$P"
